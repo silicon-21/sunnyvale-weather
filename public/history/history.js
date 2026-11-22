@@ -22,6 +22,8 @@ const els = {
     historyTableBody: document.getElementById("history-table-body"),
     historyTableFoot: document.getElementById("history-table-foot"),
     historyGo: document.getElementById("history-go"),
+    historyTempCols: document.querySelectorAll(".tempheader"),
+    historyPrecipCols: document.querySelectorAll(".precipheader"),
     monthlyStatusLine: document.getElementById("monthly-status-line"),
     monthlyFromMonth: document.getElementById("monthly-from-month"),
     monthlyFromYear: document.getElementById("monthly-from-year"),
@@ -172,7 +174,46 @@ function tooltipDateLabel(ms) {
     return tooltipDateFmt.format(new Date(ms));
 }
 
-function renderHistoryTempChart(points, xDomain) {
+const TICK_COUNT = 5;
+
+// Steps through `n` points at a fixed index interval (~n / targetCount
+// apart) rather than picking `targetCount` points spread evenly across the
+// whole range — so consecutive ticks are always the same number of points
+// apart, which (combined with chart.js's xScale: "index") keeps them evenly
+// spaced in pixels too. The last tick can fall short of the final point if
+// `n` isn't a clean multiple of the step, rather than always anchoring a
+// tick to the last point — a deliberate trade so the *spacing* stays
+// constant instead of bunching up to force both ends to line up exactly
+// with the plot's edges.
+function pickTicks(n, labelForIndex, targetCount = TICK_COUNT) {
+    if (n === 0) return [];
+    const step = Math.max(1, Math.round(n / targetCount));
+    const ticks = [];
+    for (let i = 0; i < n; i += step) {
+        ticks.push({ i, label: labelForIndex(i) });
+    }
+    return ticks;
+}
+
+// One tick per quarter (Jan/Apr/Jul/Oct), anchored to that month's 1st —
+// unlike pickTicks' constant index step (which lands wherever it falls, e.g.
+// mid-month), this guarantees "Jul" sits exactly at July 1st. Quarters
+// differ in length by at most a couple days, so under chart.js's
+// xScale: "index" these land close enough to evenly spaced for the eye,
+// without sacrificing the actual alignment.
+const QUARTER_START_MONTHS = [0, 3, 6, 9];
+function monthStartTicks(points) {
+    const ticks = [];
+    points.forEach((p, i) => {
+        const d = new Date(p.t);
+        if (d.getUTCDate() === 1 && QUARTER_START_MONTHS.includes(d.getUTCMonth())) {
+            ticks.push({ i, label: yearAxisLabel(p.t) });
+        }
+    });
+    return ticks;
+}
+
+function renderHistoryTempChart(points, xDomain, xTicks) {
     const card = chartCard("history-temp");
     const tempUnit = useMetric ? "°C" : "°F";
     const convert = (f) => (useMetric ? fToC(f) : f);
@@ -203,21 +244,25 @@ function renderHistoryTempChart(points, xDomain) {
             getValue: (p) => (typeof p.avgLowF === "number" ? convert(p.avgLowF) : null),
         },
     ];
+
+    const tooltipSeries = [series[0], series[2], series[4]].map(({ label, ...rest }) => rest);
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
         xaxisEl: card.querySelector(".chart-xaxis"),
         points,
         xDomain,
         series,
+        tooltipSeries,
         height: 180,
         yFormat: (v) => `${formatFixed(v, 1)}${tempUnit}`,
         yAxisFormat: (v) => `${formatFixed(v, 0)}°`,
-        xAxisFormat: rangeMode === "year" ? yearAxisLabel : dayAxisLabel,
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: tooltipDateLabel,
     });
 }
 
-function renderHistoryRainChart(points, xDomain) {
+function renderHistoryRainChart(points, xDomain, xTicks) {
     const card = chartCard("history-rain");
     const rainUnit = useMetric ? "mm" : "in";
     const convert = (inches) => (useMetric ? inToMm(inches) : inches);
@@ -225,7 +270,6 @@ function renderHistoryRainChart(points, xDomain) {
     const series = [
         {
             color: "var(--accent-rain)",
-            label: "Precip",
             mode: "bar",
             getValue: (p) => (typeof p.precipIn === "number" ? convert(p.precipIn) : null),
         },
@@ -239,7 +283,9 @@ function renderHistoryRainChart(points, xDomain) {
         height: 140,
         minZero: true,
         yFormat: (v) => `${formatFixed(v, places)} ${rainUnit}`,
-        xAxisFormat: rangeMode === "year" ? yearAxisLabel : dayAxisLabel,
+        yAxisFormat: (v) => formatFixed(v, places),
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: tooltipDateLabel,
         yTickDecimals: places,
         yTickPreferredStep: useMetric ? 1 : 0.1,
@@ -249,7 +295,7 @@ function renderHistoryRainChart(points, xDomain) {
 // Pressure and sunshine only render for the year view — a month's worth of
 // daily pressure/sunshine swings isn't informative the way a year's
 // seasonal shape is, and the table already covers the monthly detail.
-function renderHistoryPressureChart(points, xDomain) {
+function renderHistoryPressureChart(points, xDomain, xTicks) {
     const card = chartCard("history-pressure");
     const pressureUnit = useMetric ? "hPa" : "inHg";
     const convert = (hpa) => (useMetric ? hpa : hpaToInHg(hpa));
@@ -258,7 +304,6 @@ function renderHistoryPressureChart(points, xDomain) {
     const series = [
         {
             color: "var(--text-primary)",
-            label: "Pressure",
             getValue: (p) => (typeof p.pressureAvgHpa === "number" ? convert(p.pressureAvgHpa) : null),
         },
     ];
@@ -271,19 +316,19 @@ function renderHistoryPressureChart(points, xDomain) {
         height: 180,
         yFormat: (v) => `${formatFixed(v, places)} ${pressureUnit}`,
         yAxisFormat: (v) => formatFixed(v, axisPlaces),
-        xAxisFormat: yearAxisLabel,
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: tooltipDateLabel,
         yTickDecimals: axisPlaces,
         yTickPreferredStep: useMetric ? 0.5 : 0.05,
     });
 }
 
-function renderHistorySunshineChart(points, xDomain) {
+function renderHistorySunshineChart(points, xDomain, xTicks) {
     const card = chartCard("history-sunshine");
     const series = [
         {
             color: "var(--accent-sun-core)",
-            label: "Sunshine",
             area: true,
             getValue: (p) => (typeof p.sunshineHrs === "number" ? p.sunshineHrs : null),
         },
@@ -296,8 +341,9 @@ function renderHistorySunshineChart(points, xDomain) {
         series,
         height: 140,
         minZero: true,
-        yFormat: (v) => `${formatFixed(v, 1)} hrs`,
-        xAxisFormat: yearAxisLabel,
+        yFormat: (v) => formatFixed(v, 1),
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: tooltipDateLabel,
     });
 }
@@ -404,7 +450,7 @@ function aggregateMonthly(days, fromYear, fromMonth, toYear, toMonth) {
     return points;
 }
 
-function renderMonthlyTempChart(points, xDomain) {
+function renderMonthlyTempChart(points, xDomain, xTicks) {
     const card = chartCard("monthly-temp");
     const tempUnit = useMetric ? "°C" : "°F";
     const convert = (f) => (useMetric ? fToC(f) : f);
@@ -413,21 +459,25 @@ function renderMonthlyTempChart(points, xDomain) {
         { color: "var(--chart-secondary)", label: "Mean", getValue: (p) => (typeof p.avgMeanF === "number" ? convert(p.avgMeanF) : null) },
         { color: "var(--accent-rain)", label: "Low", getValue: (p) => (typeof p.avgLowF === "number" ? convert(p.avgLowF) : null) },
     ];
+
+    const tooltipSeries = series.map(({ label, ...rest }) => rest);
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
         xaxisEl: card.querySelector(".chart-xaxis"),
         points,
         xDomain,
         series,
+        tooltipSeries,
         height: 180,
         yFormat: (v) => `${formatFixed(v, 1)}${tempUnit}`,
         yAxisFormat: (v) => `${formatFixed(v, 0)}°`,
-        xAxisFormat: monthlyAxisLabel,
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: monthlyTooltipLabel,
     });
 }
 
-function renderMonthlyPressureChart(points, xDomain) {
+function renderMonthlyPressureChart(points, xDomain, xTicks) {
     const card = chartCard("monthly-pressure");
     const pressureUnit = useMetric ? "hPa" : "inHg";
     const convert = (hpa) => (useMetric ? hpa : hpaToInHg(hpa));
@@ -436,7 +486,6 @@ function renderMonthlyPressureChart(points, xDomain) {
     const series = [
         {
             color: "var(--text-primary)",
-            label: "Pressure",
             getValue: (p) => (typeof p.avgPressureHpa === "number" ? convert(p.avgPressureHpa) : null),
         },
     ];
@@ -449,19 +498,19 @@ function renderMonthlyPressureChart(points, xDomain) {
         height: 180,
         yFormat: (v) => `${formatFixed(v, places)} ${pressureUnit}`,
         yAxisFormat: (v) => formatFixed(v, axisPlaces),
-        xAxisFormat: monthlyAxisLabel,
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: monthlyTooltipLabel,
         yTickDecimals: axisPlaces,
         yTickPreferredStep: useMetric ? 0.5 : 0.05,
     });
 }
 
-function renderMonthlySunshineChart(points, xDomain) {
+function renderMonthlySunshineChart(points, xDomain, xTicks) {
     const card = chartCard("monthly-sunshine");
     const series = [
         {
             color: "var(--accent-sun-core)",
-            label: "Sunshine",
             area: true,
             getValue: (p) => (typeof p.sunshineHrsTotal === "number" ? p.sunshineHrsTotal : null),
         },
@@ -474,13 +523,14 @@ function renderMonthlySunshineChart(points, xDomain) {
         series,
         height: 140,
         minZero: true,
-        yFormat: (v) => `${formatFixed(v, 1)} hrs`,
-        xAxisFormat: monthlyAxisLabel,
+        yFormat: (v) => `${formatFixed(v, 1)}`,
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: monthlyTooltipLabel,
     });
 }
 
-function renderMonthlyRainChart(points, xDomain) {
+function renderMonthlyRainChart(points, xDomain, xTicks) {
     const card = chartCard("monthly-rain");
     const rainUnit = useMetric ? "mm" : "in";
     const convert = (inches) => (useMetric ? inToMm(inches) : inches);
@@ -488,7 +538,6 @@ function renderMonthlyRainChart(points, xDomain) {
     const series = [
         {
             color: "var(--accent-rain)",
-            label: "Precip",
             mode: "bar",
             getValue: (p) => (typeof p.precipInTotal === "number" ? convert(p.precipInTotal) : null),
         },
@@ -502,7 +551,9 @@ function renderMonthlyRainChart(points, xDomain) {
         height: 140,
         minZero: true,
         yFormat: (v) => `${formatFixed(v, places)} ${rainUnit}`,
-        xAxisFormat: monthlyAxisLabel,
+        yAxisFormat: (v) => formatFixed(v, places),
+        xTicks,
+        xScale: "index",
         tooltipTimeFormat: monthlyTooltipLabel,
         yTickDecimals: places,
         yTickPreferredStep: useMetric ? 1 : 0.1,
@@ -529,11 +580,12 @@ function renderMonthly() {
     const xDomain = monthlyPoints.length > 1
         ? [monthlyPoints[0].t, monthlyPoints[monthlyPoints.length - 1].t]
         : [monthlyPoints[0].t - HALF_MONTH_MS, monthlyPoints[0].t + HALF_MONTH_MS];
+    const xTicks = pickTicks(monthlyPoints.length, (i) => monthlyAxisLabel(monthlyPoints[i].t));
 
-    renderMonthlyTempChart(monthlyPoints, xDomain);
-    renderMonthlyPressureChart(monthlyPoints, xDomain);
-    renderMonthlySunshineChart(monthlyPoints, xDomain);
-    renderMonthlyRainChart(monthlyPoints, xDomain);
+    renderMonthlyTempChart(monthlyPoints, xDomain, xTicks);
+    renderMonthlyPressureChart(monthlyPoints, xDomain, xTicks);
+    renderMonthlySunshineChart(monthlyPoints, xDomain, xTicks);
+    renderMonthlyRainChart(monthlyPoints, xDomain, xTicks);
 }
 
 function dayOfMonth(dateString) {
@@ -542,15 +594,13 @@ function dayOfMonth(dateString) {
 
 function tempCellText(f) {
     if (typeof f !== "number") return "–";
-    const tempUnit = useMetric ? "°C" : "°F";
-    return `${formatFixed(useMetric ? fToC(f) : f, 1)}${tempUnit}`;
+    return `${formatFixed(useMetric ? fToC(f) : f, 1)}`;
 }
 
 function rainCellText(inches) {
     if (typeof inches !== "number") return "–";
-    const rainUnit = useMetric ? "mm" : "in";
     const places = useMetric ? 1 : 2;
-    return `${formatFixed(useMetric ? inToMm(inches) : inches, places)} ${rainUnit}`;
+    return `${formatFixed(useMetric ? inToMm(inches) : inches, places)}`;
 }
 
 function average(values) {
@@ -645,6 +695,21 @@ function renderHistoryTable() {
 function render() {
     els.unitToggle.textContent = useMetric ? "°C" : "°F";
 
+    // Initialize column titles with units
+    const tempUnit = useMetric ? "°C" : "°F";
+    const rainUnit = useMetric ? "mm" : "in";
+
+    const tempColTitles = ["High", "Low", "Avg High", "Avg Low", "Record High", "Record Low"];
+    const rainColTitles = ["Rain", "Record Rain"];
+
+    els.historyTempCols.forEach((element, idx) => {
+        element.innerHTML = `${tempColTitles[idx]}<br>(${tempUnit})`;
+    });
+
+    els.historyPrecipCols.forEach((element, idx) => {
+        element.innerHTML = `${rainColTitles[idx]}<br>(${rainUnit})`;
+    });
+
     const showYearCharts = rangeMode === "year";
     chartCard("history-pressure").hidden = !showYearCharts;
     chartCard("history-sunshine").hidden = !showYearCharts;
@@ -673,12 +738,15 @@ function render() {
     const xDomain = points.length > 1
         ? [points[0].t, points[points.length - 1].t]
         : [points[0].t - 12 * 60 * 60 * 1000, points[0].t + 12 * 60 * 60 * 1000];
+    const xTicks = rangeMode === "year"
+        ? monthStartTicks(points)
+        : pickTicks(points.length, (i) => dayAxisLabel(points[i].t));
 
-    renderHistoryTempChart(points, xDomain);
-    renderHistoryRainChart(points, xDomain);
+    renderHistoryTempChart(points, xDomain, xTicks);
+    renderHistoryRainChart(points, xDomain, xTicks);
     if (showYearCharts) {
-        renderHistoryPressureChart(points, xDomain);
-        renderHistorySunshineChart(points, xDomain);
+        renderHistoryPressureChart(points, xDomain, xTicks);
+        renderHistorySunshineChart(points, xDomain, xTicks);
     }
     renderHistoryTable();
 }

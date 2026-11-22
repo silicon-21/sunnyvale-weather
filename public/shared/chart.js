@@ -95,21 +95,22 @@ function niceTicks([lo, hi], { targetCount = 4, decimals = 0, preferredStep = 5 
     return ticksForStep(lo, hi, fine, decimals);
 }
 
-// Five labels under the plot, evenly spaced at X_TICK_FRACTIONS. Defaults to
-// the dashboard's fixed day-boundary labels (every dashboard chart spans
-// exactly one Pacific midnight-to-midnight day); pass `xAxisFormat` to derive
-// labels from the chart's actual xDomain instead — needed wherever the
-// domain isn't a full day.
-function renderXAxisLabels(xaxisEl, xDomain, xAxisFormat) {
+// Renders each tick's label at its own exact horizontal position (as a
+// percentage of the shared CHART_W coordinate space, which .chart-xaxis's
+// CSS keeps in lockstep with the SVG plot via absolute positioning) rather
+// than spreading a fixed number of labels evenly across the row — needed
+// because `ticks` isn't always evenly spaced (see xTicks in renderTimeChart).
+// The first/last labels are anchored by their own left/right edge rather
+// than centered, so they don't overhang the card.
+function renderXAxisLabels(xaxisEl, ticks) {
     xaxisEl.innerHTML = "";
-    const labels = xAxisFormat
-        ? X_TICK_FRACTIONS.map((frac) => xAxisFormat(xDomain[0] + frac * (xDomain[1] - xDomain[0])))
-        : ["12am", "6am", "12pm", "6pm", "12am"];
-    for (const label of labels) {
+    ticks.forEach((tick, i) => {
         const span = document.createElement("span");
-        span.textContent = label;
+        span.textContent = tick.label;
+        span.style.left = `${(tick.x / CHART_W) * 100}%`;
+        span.style.transform = i === 0 ? "translateX(0)" : i === ticks.length - 1 ? "translateX(-100%)" : "translateX(-50%)";
         xaxisEl.appendChild(span);
-    }
+    });
 }
 
 // Scatter dots render as an <ellipse> rather than a <circle> because the
@@ -201,20 +202,30 @@ function ensureChartHover(wrapEl) {
         const viewBoxX = (localX / rect.width) * CHART_W;
         const { plotLeft, plotRight } = state;
         const relX = clamp((viewBoxX - plotLeft) / (plotRight - plotLeft), 0, 1);
-        const xValue = state.xDomain[0] + relX * (state.xDomain[1] - state.xDomain[0]);
 
+        // Index mode: each point owns an equal-width "band" of the plot
+        // (see xScale in renderTimeChart), so the cursor's band is just its
+        // fraction of the point count — no need to search, unlike time mode
+        // below where points aren't necessarily evenly spaced.
         let nearest = null;
-        let nearestDist = Infinity;
-        for (const p of state.points) {
-            const d = Math.abs(p.t - xValue);
-            if (d < nearestDist) {
-                nearestDist = d;
-                nearest = p;
+        let nearestIdx = -1;
+        if (state.indexMode) {
+            nearestIdx = clamp(Math.round(relX * state.points.length - 0.5), 0, state.points.length - 1);
+            nearest = state.points[nearestIdx];
+        } else {
+            const xValue = state.xDomain[0] + relX * (state.xDomain[1] - state.xDomain[0]);
+            let nearestDist = Infinity;
+            for (const p of state.points) {
+                const d = Math.abs(p.t - xValue);
+                if (d < nearestDist) {
+                    nearestDist = d;
+                    nearest = p;
+                }
             }
         }
         if (!nearest) return;
 
-        const px = state.scaleX(nearest.t);
+        const px = state.indexMode ? state.scaleX(nearestIdx) : state.scaleX(nearest.t);
         state.crosshair.setAttribute("x1", px);
         state.crosshair.setAttribute("x2", px);
         state.crosshair.removeAttribute("display");
@@ -225,7 +236,7 @@ function ensureChartHover(wrapEl) {
         timeEl.textContent = (state.tooltipTimeFormat ?? formatClockTime)(nearest.t);
         tooltip.appendChild(timeEl);
 
-        for (const s of state.series) {
+        for (const s of state.tooltipSeries) {
             const value = s.getValue(nearest);
             if (typeof value !== "number" || Number.isNaN(value)) continue;
             const format = s.format ?? state.yFormat;
@@ -236,7 +247,17 @@ function ensureChartHover(wrapEl) {
             dot.style.background = s.color;
             row.appendChild(dot);
             const text = document.createElement("span");
-            text.textContent = s.label ? `${s.label}: ${format(value)}` : format(value);
+            if (s.label) {
+                // boldLabel marks out one series (e.g. the current year, among
+                // many on a crowded chart) so its name still stands out even
+                // though every row otherwise reads the same.
+                const labelEl = document.createElement(s.boldLabel ? "strong" : "span");
+                labelEl.textContent = `${s.label}: `;
+                text.appendChild(labelEl);
+                labelEl.appendChild(document.createTextNode(format(value)));
+            } else {
+                text.textContent = format(value);
+            }
             row.appendChild(text);
             tooltip.appendChild(row);
         }
@@ -263,10 +284,12 @@ function ensureChartHover(wrapEl) {
 // Width (in viewBox units) for one bar in a `mode: "bar"` series — derived
 // from the typical spacing between the chart's own points (so it adapts to
 // a month of daily bars vs. a year of them) rather than a fixed constant,
-// leaving a visible gap between bars.
-function barWidth(pts, scaleX, plotWidth) {
+// leaving a visible gap between bars. `posX` is whichever position function
+// the chart is actually using (see xScale in renderTimeChart) — time-based
+// or index-based — so this works the same either way.
+function barWidth(pts, posX, plotWidth) {
     if (pts.length < 2) return plotWidth * 0.1;
-    const gaps = pts.slice(1).map((p, i) => scaleX(p.t) - scaleX(pts[i].t)).sort((a, b) => a - b);
+    const gaps = pts.slice(1).map((p, i) => posX(p) - posX(pts[i])).sort((a, b) => a - b);
     const median = gaps[Math.floor(gaps.length / 2)];
     return Math.max(median * 0.7, 1);
 }
@@ -286,17 +309,47 @@ function barWidth(pts, scaleX, plotWidth) {
 // overrides the default fixed day-boundary x-axis labels — see
 // renderXAxisLabels. `tooltipTimeFormat` overrides the tooltip's own time
 // line (default: a clock time) — needed wherever a point represents a whole
-// day rather than a moment within one.
+// day rather than a moment within one. `tooltipSeries` overrides which
+// series appear in the tooltip and in what order — defaults to `series`
+// itself (same order the lines are drawn in), but a caller can pass its own
+// list (reusing the same getValue/color/label/format shape) when it wants a
+// different tooltip order than draw order (e.g. so an occluded line's value
+// still reads first) or wants to leave some series out of the tooltip
+// entirely. A tooltipSeries entry with no `label` shows just its value (no
+// "Name: " prefix) — useful on a simple chart where the legend/swatch
+// already makes each row's identity obvious and spelling it out again in
+// the tooltip is just noise. `boldLabel: true` renders that entry's label in
+// <strong> — for a chart with many same-role series (e.g. one per year)
+// where the label still earns its keep, but one entry (the current year)
+// should stand out from the rest. `xScale: "index"` (default "time") treats
+// `points` as evenly-spaced categorical buckets instead of a continuous
+// timeline — each point gets an equal-width slot of the plot, centered at
+// `(i + 0.5) / points.length`, so gridlines/bars are always evenly spaced
+// in pixels and the first/last bars sit a half-slot in from the plot edges
+// instead of overhanging them. Use this wherever the points are discrete,
+// roughly-equal-length calendar units whose exact real-world length varies
+// (e.g. one bar per calendar month — 28 to 31 days), where a genuine
+// elapsed-time axis would stretch that variation into uneven bar widths and
+// gridline spacing most people read as a rendering glitch rather than a
+// meaningful signal. `xTicks` overrides the default 5 evenly-spaced
+// gridlines/labels with an explicit list — `{t, label}` in time mode, or
+// `{i, label}` (point index) in index mode — needed wherever the default
+// spacing doesn't land where the caller wants (e.g. pickTicks in history.js,
+// which steps through points at a fixed index interval so ticks stay evenly
+// spaced even when that means the last one falls short of the final point).
 function renderTimeChart({
     wrapEl,
     xaxisEl,
     points,
     xDomain,
     series,
+    tooltipSeries,
     height,
     yFormat,
     yAxisFormat,
     xAxisFormat,
+    xTicks,
+    xScale = "time",
     tooltipTimeFormat,
     mode = "line",
     yDomain: yDomainOverride,
@@ -305,6 +358,7 @@ function renderTimeChart({
     yTickPreferredStep = 5,
     minZero = false,
 }) {
+    const indexMode = xScale === "index";
     const svg = wrapEl.querySelector(".chart-svg");
     svg.setAttribute("viewBox", `0 0 ${CHART_W} ${height}`);
     // .chart-wrap's CSS only sets a height as a pre-render fallback — pinning
@@ -325,12 +379,35 @@ function renderTimeChart({
     const plotTop = CHART_PAD.top;
     const plotBottom = height - CHART_PAD.bottom;
 
-    const scaleX = (t) => plotLeft + ((t - xDomain[0]) / (xDomain[1] - xDomain[0])) * (plotRight - plotLeft);
+    // Index mode takes a point's position in `points` (not its timestamp) as
+    // the scale's input — every point is the same "width" apart regardless
+    // of how much real time separates it from its neighbor. `posX` is the
+    // position function series-rendering code should actually call per
+    // point; it exists so that code doesn't need its own indexMode branches.
+    const scaleX = indexMode
+        ? (i) => plotLeft + ((i + 0.5) / points.length) * (plotRight - plotLeft)
+        : (t) => plotLeft + ((t - xDomain[0]) / (xDomain[1] - xDomain[0])) * (plotRight - plotLeft);
+    const posX = indexMode ? (p) => scaleX(p.i) : (p) => scaleX(p.t);
     const scaleY = (v) => plotBottom - ((v - yDomain[0]) / (yDomain[1] - yDomain[0])) * (plotBottom - plotTop);
 
-    // Vertical gridlines at the same times the x-axis labels mark.
-    for (const frac of X_TICK_FRACTIONS) {
-        const x = plotLeft + frac * (plotRight - plotLeft);
+    // Vertical gridlines at the same positions the x-axis labels mark.
+    // Default (no xTicks) ticks are plain fractions of the x-axis — exactly
+    // right for a continuous/near-uniform domain (a day of near-continuous
+    // samples, a range of equal-length calendar days) where every fraction
+    // already lands on or next to a real point; see renderTimeChart's doc
+    // comment for why a caller with unevenly-spaced (but still discrete)
+    // points wants xScale: "index" plus its own xTicks instead.
+    const defaultHourLabels = ["12am", "6am", "12pm", "6pm", "12am"];
+    const xTickDefs =
+        xTicks ??
+        (indexMode
+            ? X_TICK_FRACTIONS.map((frac) => ({ i: Math.round(frac * (points.length - 1)) }))
+            : X_TICK_FRACTIONS.map((frac) => ({ t: xDomain[0] + frac * (xDomain[1] - xDomain[0]) })));
+    const xTickPositions = xTickDefs.map((tick, i) => ({
+        x: indexMode ? scaleX(tick.i) : scaleX(tick.t),
+        label: tick.label ?? (xAxisFormat ? xAxisFormat(indexMode ? points[tick.i].t : tick.t) : defaultHourLabels[i]),
+    }));
+    for (const { x } of xTickPositions) {
         svg.appendChild(svgEl("line", { x1: x, x2: x, y1: plotTop, y2: plotBottom, class: "chart-grid-line" }));
     }
 
@@ -352,14 +429,14 @@ function renderTimeChart({
     for (const s of series) {
         const seriesMode = s.mode ?? mode;
         const pts = points
-            .map((p) => ({ t: p.t, v: s.getValue(p) }))
+            .map((p, i) => ({ i, t: p.t, v: s.getValue(p) }))
             .filter((p) => typeof p.v === "number" && !Number.isNaN(p.v));
         if (pts.length === 0) continue;
 
         if (seriesMode === "scatter") {
             const { rx, ry } = scatterDotRadii(svg, height);
             for (const p of pts) {
-                const dot = svgEl("ellipse", { cx: scaleX(p.t), cy: scaleY(p.v), rx, ry, class: "chart-scatter-dot" });
+                const dot = svgEl("ellipse", { cx: posX(p), cy: scaleY(p.v), rx, ry, class: "chart-scatter-dot" });
                 dot.style.fill = s.color;
                 svg.appendChild(dot);
             }
@@ -367,15 +444,28 @@ function renderTimeChart({
         }
 
         if (seriesMode === "bar") {
-            const width = barWidth(pts, scaleX, plotRight - plotLeft);
+            const width = barWidth(pts, posX, plotRight - plotLeft);
             const baseline = scaleY(Math.max(yDomain[0], 0));
             for (const p of pts) {
-                const cx = scaleX(p.t);
+                const cx = posX(p);
                 const y = scaleY(p.v);
+                // In index mode every point already sits a half-slot in
+                // from the plot edges (see xScale above), so this is just a
+                // defensive clamp for time mode's continuous axis, where a
+                // bar centered exactly on the first/last point would
+                // otherwise stick out past the plot area by half its own
+                // width.
+                let barX = cx - width / 2;
+                let barW = width;
+                if (barX < plotLeft) {
+                    barW -= plotLeft - barX;
+                    barX = plotLeft;
+                }
+                if (barX + barW > plotRight) barW = plotRight - barX;
                 const rect = svgEl("rect", {
-                    x: cx - width / 2,
+                    x: barX,
                     y: Math.min(y, baseline),
-                    width,
+                    width: Math.max(barW, 0),
                     height: Math.abs(baseline - y),
                     class: "chart-bar",
                 });
@@ -387,16 +477,16 @@ function renderTimeChart({
 
         if (s.area) {
             const baseline = scaleY(Math.max(yDomain[0], 0));
-            let d = `M ${scaleX(pts[0].t)},${baseline}`;
-            for (const p of pts) d += ` L ${scaleX(p.t)},${scaleY(p.v)}`;
-            d += ` L ${scaleX(pts[pts.length - 1].t)},${baseline} Z`;
+            let d = `M ${posX(pts[0])},${baseline}`;
+            for (const p of pts) d += ` L ${posX(p)},${scaleY(p.v)}`;
+            d += ` L ${posX(pts[pts.length - 1])},${baseline} Z`;
             const area = svgEl("path", { d, class: "chart-series-area" });
             area.style.fill = s.color;
             svg.appendChild(area);
         }
 
-        let d = `M ${scaleX(pts[0].t)},${scaleY(pts[0].v)}`;
-        for (const p of pts.slice(1)) d += ` L ${scaleX(p.t)},${scaleY(p.v)}`;
+        let d = `M ${posX(pts[0])},${scaleY(pts[0].v)}`;
+        for (const p of pts.slice(1)) d += ` L ${posX(p)},${scaleY(p.v)}`;
         const path = svgEl("path", { d, class: "chart-series-line", "vector-effect": "non-scaling-stroke" });
         path.style.stroke = s.color;
         if (typeof s.opacity === "number") path.style.opacity = s.opacity;
@@ -415,9 +505,12 @@ function renderTimeChart({
     });
     svg.appendChild(crosshair);
 
-    wrapEl._chartState = { xDomain, points, series, scaleX, yFormat, tooltipTimeFormat, crosshair, plotLeft, plotRight, height };
+    wrapEl._chartState = {
+        xDomain, points, series, tooltipSeries: tooltipSeries ?? series,
+        scaleX, indexMode, yFormat, tooltipTimeFormat, crosshair, plotLeft, plotRight, height,
+    };
     ensureChartHover(wrapEl);
     ensureChartResize(wrapEl);
 
-    renderXAxisLabels(xaxisEl, xDomain, xAxisFormat);
+    renderXAxisLabels(xaxisEl, xTickPositions);
 }

@@ -80,6 +80,7 @@ const els = {
     statusLine: document.getElementById("status-line"),
     unitToggle: document.getElementById("unit-toggle"),
     seasonTableBody: document.getElementById("season-rain-table-body"),
+    seasonTableTitle: document.getElementById("table-title")
 };
 
 let useMetric = localStorage.getItem("units") === "metric";
@@ -115,9 +116,8 @@ function appendCell(row, text) {
 
 function rainCellText(inches) {
     if (typeof inches !== "number") return "–";
-    const rainUnit = useMetric ? "mm" : "in";
     const places = useMetric ? 1 : 2;
-    return `${formatFixed(useMetric ? inToMm(inches) : inches, places)} ${rainUnit}`;
+    return `${formatFixed(useMetric ? inToMm(inches) : inches, places)}`;
 }
 
 // The spreadsheet's row for today is always still blank (it only gets
@@ -263,6 +263,10 @@ function renderSeasonRainChart(points, startYears) {
         return {
             color: SERIES_COLORS[i % SERIES_COLORS.length],
             label: seasonLabel(startYear),
+            // With this many same-role series on one chart, the current
+            // season's label is bolded so it still stands out from the rest
+            // in the tooltip, same as its line already does.
+            boldLabel: i === startYears.length - 1,
             strokeWidth: strokeWidthForIndex(i, startYears.length),
             getValue: (p) => (typeof p[key] === "number" ? convert(p[key]) : null),
         };
@@ -278,6 +282,7 @@ function renderSeasonRainChart(points, startYears) {
         height: 360,
         minZero: true,
         yFormat: (v) => `${formatFixed(v, places)} ${rainUnit}`,
+        yAxisFormat: (v) => formatFixed(v, places),
         xAxisFormat: seasonAxisLabel,
         tooltipTimeFormat: seasonAxisLabel,
         yTickDecimals: places,
@@ -344,6 +349,7 @@ function renderYearlyTempChart(points, years) {
             color,
             opacity,
             label: String(year),
+            boldLabel: i === years.length - 1,
             strokeWidth: strokeWidthForIndex(i, years.length),
             getValue: (p) => (typeof p[key] === "number" ? convert(p[key]) : null),
         };
@@ -372,6 +378,10 @@ function clearCharts() {
 
 function render() {
     els.unitToggle.textContent = useMetric ? "°C" : "°F";
+
+    // Initialize column titles with units
+    const rainUnit = useMetric ? "mm" : "in";
+    els.seasonTableTitle.innerHTML = `Season Monthly Rain Totals (${rainUnit})`;
 
     if (days.length === 0) {
         els.seasonTableBody.innerHTML = "";

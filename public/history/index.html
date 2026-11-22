@@ -82,7 +82,7 @@
             </article>
 
             <article class="chart-card" data-chart="history-sunshine" hidden>
-                <h2>Sunshine</h2>
+                <h2>Sunshine Hours</h2>
                 <div class="chart-wrap">
                     <svg class="chart-svg" preserveAspectRatio="none"></svg>
                     <div class="chart-tooltip" hidden></div>
@@ -98,14 +98,14 @@
                     <thead>
                         <tr>
                             <th scope="col">Day</th>
-                            <th scope="col">High</th>
-                            <th scope="col">Low</th>
-                            <th scope="col">Avg High</th>
-                            <th scope="col">Avg Low</th>
-                            <th scope="col">Record High</th>
-                            <th scope="col">Record Low</th>
-                            <th scope="col">Rain</th>
-                            <th scope="col">Record Rain</th>
+                            <th scope="col" class="tempheader">High</th>
+                            <th scope="col" class="tempheader">Low</th>
+                            <th scope="col" class="tempheader">Avg High</th>
+                            <th scope="col" class="tempheader">Avg Low</th>
+                            <th scope="col" class="tempheader">Record High</th>
+                            <th scope="col" class="tempheader">Record Low</th>
+                            <th scope="col" class="precipheader">Rain</th>
+                            <th scope="col" class="precipheader">Record Rain</th>
                         </tr>
                     </thead>
                     <tbody id="history-table-body"></tbody>
@@ -156,7 +156,7 @@
                 </article>
 
                 <article class="chart-card" data-chart="monthly-sunshine">
-                    <h2>Sunshine</h2>
+                    <h2>Sunshine Hours</h2>
                     <div class="chart-wrap">
                         <svg class="chart-svg" preserveAspectRatio="none"></svg>
                         <div class="chart-tooltip" hidden></div>

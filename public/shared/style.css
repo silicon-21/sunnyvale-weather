@@ -779,16 +779,23 @@ body {
 }
 
 .chart-xaxis {
-    display: flex;
-    justify-content: space-between;
+    position: relative;
+    height: 14px;
     margin-top: 6px;
     font-size: 11px;
     color: var(--text-muted);
-    /* Must match the SVG plot's inset (CHART_PAD / CHART_W in script.js) as
-       percentages so these labels land under the same x-positions as the
-       data they're labeling, not spread across the card's full width. */
-    padding-left: 6%;
-    padding-right: 1.3334%;
+}
+
+/* Each label is placed at its own left% by chart.js (renderXAxisLabels),
+   computed from the same scaleX used for its gridline in the SVG above, so
+   a label always lands exactly under the point it's labeling — not just
+   evenly spread across the row, which only looks right when the chart's own
+   points happen to be evenly spaced in time (not true for e.g. one point
+   per calendar month). */
+.chart-xaxis span {
+    position: absolute;
+    top: 0;
+    white-space: nowrap;
 }
 
 .history-table-card {

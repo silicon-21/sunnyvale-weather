@@ -2,6 +2,7 @@ const REFRESH_INTERVAL_MS = 60_000;
 const STALE_AFTER_MS = 15 * 60_000;
 const SHEET_RAIN_REFRESH_INTERVAL_MS = 60 * 60_000;
 const SHEET_RAIN_RETRY_DELAY_MS = 30_000;
+const DAY_ROLLOVER_CHECK_INTERVAL_MS = 30_000;
 
 // Visual scale caps for the rain jars — not measured maxima, just what reads
 // as "nearly full" for a Sunnyvale day/month/season.
@@ -364,12 +365,19 @@ function renderTempChart(points, xDomain) {
         },
         { color: "var(--chart-red)", label: "Temp", getValue: (p) => (typeof p.tempf === "number" ? convert(p.tempf) : null) },
     ];
+    // Temp is drawn last (on top) so it isn't occluded by the other two, but
+    // the tooltip should read in the same order as the legend/importance:
+    // Temp, Feels like, Dew point. Labels are dropped entirely — the legend
+    // swatches already say which is which, so repeating "Temp: "/"Feels
+    // like: "/"Dew point: " on every hover is just noise.
+    const tooltipSeries = [series[2], series[0], series[1]].map(({ label, ...rest }) => rest);
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
         xaxisEl: card.querySelector(".chart-xaxis"),
         points,
         xDomain,
         series,
+        tooltipSeries,
         height: 180,
         yFormat: (v) => `${formatFixed(v, 1)}${tempUnit}`,
         yAxisFormat: (v) => `${formatFixed(v, 0)}°`,
@@ -397,12 +405,15 @@ function renderWindSpeedChart(points, xDomain) {
             getValue: (p) => (typeof p.windgustmph === "number" && p.windgustmph > 0 ? convert(p.windgustmph) : null),
         },
     ];
+
+    const tooltipSeries = series.map(({ label, ...rest }) => rest);
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
         xaxisEl: card.querySelector(".chart-xaxis"),
         points,
         xDomain,
         series,
+        tooltipSeries,
         height: 180,
         minZero: true,
         yFormat: (v) => `${formatFixed(v, 1)} ${speedUnit}`,
@@ -421,7 +432,7 @@ const WIND_DIR_TICKS = [
 function renderWindDirChart(points, xDomain) {
     const card = chartCard("wind-dir");
     const series = [
-        { color: "var(--accent-rain)", label: "Direction", getValue: (p) => (typeof p.winddir === "number" ? p.winddir : null) },
+        { color: "var(--accent-rain)", getValue: (p) => (typeof p.winddir === "number" ? p.winddir : null) },
     ];
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
@@ -462,12 +473,14 @@ function renderRainChart(points, xDomain) {
         },
     ];
 
+    const tooltipSeries = series.map(({ label, ...rest }) => rest);
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
         xaxisEl: card.querySelector(".chart-xaxis"),
         points,
         xDomain,
         series,
+        tooltipSeries,
         height: 180,
         minZero: true,
         yFormat: (v) => `${formatFixed(v, places)} ${rainUnit}`,
@@ -489,7 +502,6 @@ function renderPressureChart(points, xDomain) {
     const series = [
         {
             color: "var(--text-primary)",
-            label: "Pressure",
             // Round to the same precision shown elsewhere (2 places inHg, 0
             // hPa) before plotting — otherwise the line visibly jitters
             // between readings whose displayed/tooltip value never changes,
@@ -517,7 +529,6 @@ function renderSolarChart(points, xDomain) {
     const series = [
         {
             color: "var(--accent-sun-core)",
-            label: "Solar",
             area: true,
             getValue: (p) => (typeof p.solarradiation === "number" ? p.solarradiation : null),
         },
@@ -595,9 +606,17 @@ async function fetchHistory() {
     render();
 }
 
-async function fetchSeasonRain() {
+// Both endpoints compute their "through yesterday" cutoff from the server's
+// clock, but their responses are also browser-cached for an hour (see their
+// cache-control headers in src/index.js) to avoid hammering the spreadsheet
+// API. That means a tab left open across Pacific midnight can otherwise keep
+// serving its last cached pre-midnight response — still correctly reflecting
+// *yesterday's* yesterday — well past the point where a fresh request would
+// pick up the day that just ended. `bypassCache` (wired up by the
+// midnight-rollover check below) forces the browser past that cached entry.
+async function fetchSeasonRain({ bypassCache = false } = {}) {
     try {
-        const res = await fetch("/api/season-rain");
+        const res = await fetch("/api/season-rain", bypassCache ? { cache: "reload" } : undefined);
         if (!res.ok) throw new Error(`Request failed: ${res.status} ${res.body}`);
         seasonRain = await res.json();
     } catch (err) {
@@ -608,9 +627,9 @@ async function fetchSeasonRain() {
     render();
 }
 
-async function fetchMonthRain() {
+async function fetchMonthRain({ bypassCache = false } = {}) {
     try {
-        const res = await fetch("/api/month-rain");
+        const res = await fetch("/api/month-rain", bypassCache ? { cache: "reload" } : undefined);
         if (!res.ok) throw new Error(`Request failed: ${res.status} ${res.body}`);
         monthRain = await res.json();
     } catch (err) {
@@ -619,6 +638,29 @@ async function fetchMonthRain() {
         return;
     }
     render();
+}
+
+// Pacific date string (matches the server's own "through yesterday" cutoff
+// timezone) of the most recent season/month rain fetch — used only to detect
+// when that date has rolled over, below.
+let lastSheetDataDate = pacificDateString();
+
+function pacificDateString() {
+    const { year, month, day } = pacificToday();
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+// Polled independently of the hourly refresh interval: a cached pre-midnight
+// response can otherwise sit in the browser's HTTP cache for up to an hour
+// past the Pacific day boundary (see fetchSeasonRain/fetchMonthRain above),
+// so this catches the rollover itself and forces an immediate, uncached
+// refetch rather than waiting on the next regularly-scheduled one.
+function checkForDayRollover() {
+    const today = pacificDateString();
+    if (today === lastSheetDataDate) return;
+    lastSheetDataDate = today;
+    fetchSeasonRain({ bypassCache: true });
+    fetchMonthRain({ bypassCache: true });
 }
 
 // ---- Graph date navigation ----
@@ -866,3 +908,4 @@ setInterval(fetchHistory, HISTORY_REFRESH_INTERVAL_MS);
 setInterval(fetchSeasonRain, SHEET_RAIN_REFRESH_INTERVAL_MS);
 setInterval(fetchMonthRain, SHEET_RAIN_REFRESH_INTERVAL_MS);
 setInterval(updateLastUpdatedLabel, 1000);
+setInterval(checkForDayRollover, DAY_ROLLOVER_CHECK_INTERVAL_MS);
