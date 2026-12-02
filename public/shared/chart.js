@@ -337,6 +337,11 @@ function barWidth(pts, posX, plotWidth) {
 // spacing doesn't land where the caller wants (e.g. pickTicks in history.js,
 // which steps through points at a fixed index interval so ticks stay evenly
 // spaced even when that means the last one falls short of the final point).
+// `exportLabel` names the period this particular render is showing (e.g. "Nov
+// 2026", "Jan 2019 to Nov 2026") — the caller's own job, since only it knows
+// what's currently selected; used (prefixed with the card's own title) to
+// name the file when a viewer uses the "Save as PNG/SVG" buttons (export.js).
+// Falls back to just the card's title if omitted.
 function renderTimeChart({
     wrapEl,
     xaxisEl,
@@ -357,6 +362,7 @@ function renderTimeChart({
     yTickDecimals = 0,
     yTickPreferredStep = 5,
     minZero = false,
+    exportLabel,
 }) {
     const indexMode = xScale === "index";
     const svg = wrapEl.querySelector(".chart-svg");
@@ -508,9 +514,32 @@ function renderTimeChart({
     wrapEl._chartState = {
         xDomain, points, series, tooltipSeries: tooltipSeries ?? series,
         scaleX, indexMode, yFormat, tooltipTimeFormat, crosshair, plotLeft, plotRight, height,
+        exportLabel,
     };
     ensureChartHover(wrapEl);
     ensureChartResize(wrapEl);
+    ensureChartExport(wrapEl);
 
     renderXAxisLabels(xaxisEl, xTickPositions);
+}
+
+// Wires up the "Save as PNG/SVG" buttons (see export.js) once per chart
+// card — bound off the card itself, not wrapEl, since addExportButtons
+// needs to move the card's own <h2> into a header row alongside them. The
+// label is read fresh from wrapEl._chartState at click time (not captured
+// here), since a re-render (new data, a different selected period) replaces
+// that state wholesale — this is the one place that still has `wrapEl` in
+// scope to read it back off of.
+function ensureChartExport(wrapEl) {
+    const card = wrapEl.closest(".chart-card");
+    if (!card) return;
+    function label() {
+        const title = card.querySelector("h2")?.textContent ?? "chart";
+        const period = wrapEl._chartState?.exportLabel;
+        return period ? `${title} — ${period}` : title;
+    }
+    addExportButtons(card, {
+        onSvg: () => exportChartAsSvg(card, label()),
+        onPng: () => exportChartAsPng(card, label()),
+    });
 }

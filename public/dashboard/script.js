@@ -54,6 +54,20 @@ let monthRain = null;
 let chartDate = null;
 let dayHistory = null;
 
+// Names the single day the charts below are currently showing — either
+// today (chartDate === null) or whatever past day the date nav has selected
+// — for the "Save as PNG/SVG" buttons (see exportLabel in chart.js) to build
+// a filename from, rather than always just "today's date".
+const chartDayFmt = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "long", day: "numeric", year: "numeric" });
+function chartPeriodLabel() {
+    if (chartDate) {
+        const [y, m, d] = chartDate.split("-").map(Number);
+        return chartDayFmt.format(new Date(Date.UTC(y, m - 1, d, 12)));
+    }
+    const { year, month, day } = pacificToday();
+    return chartDayFmt.format(new Date(Date.UTC(year, month - 1, day, 12)));
+}
+
 function render() {
     const tempUnit = useMetric ? "°C" : "°F";
     const speedUnit = useMetric ? "km/h" : "mph";
@@ -381,6 +395,7 @@ function renderTempChart(points, xDomain) {
         height: 180,
         yFormat: (v) => `${formatFixed(v, 1)}${tempUnit}`,
         yAxisFormat: (v) => `${formatFixed(v, 0)}°`,
+        exportLabel: chartPeriodLabel(),
     });
 }
 
@@ -418,6 +433,7 @@ function renderWindSpeedChart(points, xDomain) {
         minZero: true,
         yFormat: (v) => `${formatFixed(v, 1)} ${speedUnit}`,
         yAxisFormat: (v) => `${round(v, 0)}`,
+        exportLabel: chartPeriodLabel(),
     });
 }
 
@@ -445,6 +461,7 @@ function renderWindDirChart(points, xDomain) {
         yDomain: [0, 360],
         yTicks: WIND_DIR_TICKS,
         yFormat: (v) => `${round(v, 0)}°`,
+        exportLabel: chartPeriodLabel(),
     });
 }
 
@@ -487,6 +504,7 @@ function renderRainChart(points, xDomain) {
         yAxisFormat: (v) => formatFixed(v, places),
         yTickDecimals: places,
         yTickPreferredStep: useMetric ? 1 : 0.1,
+        exportLabel: chartPeriodLabel(),
     });
 }
 
@@ -521,6 +539,7 @@ function renderPressureChart(points, xDomain) {
         yAxisFormat: (v) => formatFixed(v, axisPlaces),
         yTickDecimals: axisPlaces,
         yTickPreferredStep: useMetric ? 0.5 : 0.05,
+        exportLabel: chartPeriodLabel(),
     });
 }
 
@@ -543,6 +562,7 @@ function renderSolarChart(points, xDomain) {
         minZero: true,
         yFormat: (v) => `${round(v, 0)} W/m²`,
         yAxisFormat: (v) => round(v, 0),
+        exportLabel: chartPeriodLabel(),
     });
 }
 

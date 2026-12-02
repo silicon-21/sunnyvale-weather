@@ -79,6 +79,7 @@ function tempSeriesStyle(index, total) {
 const els = {
     statusLine: document.getElementById("status-line"),
     unitToggle: document.getElementById("unit-toggle"),
+    seasonTableSection: document.getElementById("season-rain-table-section"),
     seasonTableBody: document.getElementById("season-rain-table-body"),
     seasonTableTitle: document.getElementById("table-title")
 };
@@ -252,6 +253,17 @@ function renderLegend(card, entries) {
     }
 }
 
+// These charts always cover the entire period of record, not some
+// selectable window — so unlike the dashboard/History pages' exports, naming
+// the file after the period itself ("2018 to 2026") wouldn't distinguish one
+// export from the next the way it does there, since that "period" never
+// changes on its own. Today's date is the only thing that actually
+// identifies *when* a given export was taken.
+function yearlyExportDate() {
+    const { year, month, day } = pacificToday();
+    return `${year}-${pad2(month)}-${pad2(day)}`;
+}
+
 function renderSeasonRainChart(points, startYears) {
     const card = chartCard("season-rain");
     const rainUnit = useMetric ? "mm" : "in";
@@ -287,6 +299,7 @@ function renderSeasonRainChart(points, startYears) {
         tooltipTimeFormat: seasonAxisLabel,
         yTickDecimals: places,
         yTickPreferredStep: useMetric ? 5 : 1,
+        exportLabel: yearlyExportDate(),
     });
 }
 
@@ -367,6 +380,7 @@ function renderYearlyTempChart(points, years) {
         yAxisFormat: (v) => `${formatFixed(v, 0)}°`,
         xAxisFormat: yearlyAxisLabel,
         tooltipTimeFormat: yearlyAxisLabel,
+        exportLabel: yearlyExportDate(),
     });
 }
 
@@ -442,6 +456,11 @@ els.unitToggle.addEventListener("click", () => {
     useMetric = !useMetric;
     localStorage.setItem("units", useMetric ? "metric" : "imperial");
     render();
+});
+
+addExportButtons(els.seasonTableSection, {
+    onSvg: () => exportTableAsSvg(els.seasonTableSection, `season-rain-totals — ${yearlyExportDate()}`),
+    onPng: () => exportTableAsPng(els.seasonTableSection, `season-rain-totals — ${yearlyExportDate()}`),
 });
 
 loadAll();

@@ -213,6 +213,17 @@ function monthStartTicks(points) {
     return ticks;
 }
 
+// Names the period the daily charts/table are currently showing — the
+// selected month ("November 2026") in month mode, or just the year ("2026")
+// in year mode — for the "Save as PNG/SVG" buttons (see exportLabel in
+// chart.js) to build a filename from.
+function historyPeriodLabel() {
+    const year = els.yearSelect.value;
+    if (rangeMode === "year") return year;
+    const monthName = els.monthSelect.options[els.monthSelect.selectedIndex]?.textContent ?? "";
+    return `${monthName} ${year}`;
+}
+
 function renderHistoryTempChart(points, xDomain, xTicks) {
     const card = chartCard("history-temp");
     const tempUnit = useMetric ? "°C" : "°F";
@@ -259,6 +270,7 @@ function renderHistoryTempChart(points, xDomain, xTicks) {
         xTicks,
         xScale: "index",
         tooltipTimeFormat: tooltipDateLabel,
+        exportLabel: historyPeriodLabel(),
     });
 }
 
@@ -289,6 +301,7 @@ function renderHistoryRainChart(points, xDomain, xTicks) {
         tooltipTimeFormat: tooltipDateLabel,
         yTickDecimals: places,
         yTickPreferredStep: useMetric ? 1 : 0.1,
+        exportLabel: historyPeriodLabel(),
     });
 }
 
@@ -321,6 +334,7 @@ function renderHistoryPressureChart(points, xDomain, xTicks) {
         tooltipTimeFormat: tooltipDateLabel,
         yTickDecimals: axisPlaces,
         yTickPreferredStep: useMetric ? 0.5 : 0.05,
+        exportLabel: historyPeriodLabel(),
     });
 }
 
@@ -345,6 +359,7 @@ function renderHistorySunshineChart(points, xDomain, xTicks) {
         xTicks,
         xScale: "index",
         tooltipTimeFormat: tooltipDateLabel,
+        exportLabel: historyPeriodLabel(),
     });
 }
 
@@ -450,6 +465,15 @@ function aggregateMonthly(days, fromYear, fromMonth, toYear, toMonth) {
     return points;
 }
 
+// Names the range the Monthly Trends charts are currently showing (e.g.
+// "Jan 2019 to Nov 2026") — see historyPeriodLabel above for the daily
+// section's equivalent.
+function monthlyTrendsPeriodLabel() {
+    const fromMonth = els.monthlyFromMonth.options[els.monthlyFromMonth.selectedIndex]?.textContent ?? "";
+    const toMonth = els.monthlyToMonth.options[els.monthlyToMonth.selectedIndex]?.textContent ?? "";
+    return `${fromMonth} ${els.monthlyFromYear.value} to ${toMonth} ${els.monthlyToYear.value}`;
+}
+
 function renderMonthlyTempChart(points, xDomain, xTicks) {
     const card = chartCard("monthly-temp");
     const tempUnit = useMetric ? "°C" : "°F";
@@ -474,6 +498,7 @@ function renderMonthlyTempChart(points, xDomain, xTicks) {
         xTicks,
         xScale: "index",
         tooltipTimeFormat: monthlyTooltipLabel,
+        exportLabel: monthlyTrendsPeriodLabel(),
     });
 }
 
@@ -503,6 +528,7 @@ function renderMonthlyPressureChart(points, xDomain, xTicks) {
         tooltipTimeFormat: monthlyTooltipLabel,
         yTickDecimals: axisPlaces,
         yTickPreferredStep: useMetric ? 0.5 : 0.05,
+        exportLabel: monthlyTrendsPeriodLabel(),
     });
 }
 
@@ -527,6 +553,7 @@ function renderMonthlySunshineChart(points, xDomain, xTicks) {
         xTicks,
         xScale: "index",
         tooltipTimeFormat: monthlyTooltipLabel,
+        exportLabel: monthlyTrendsPeriodLabel(),
     });
 }
 
@@ -557,6 +584,7 @@ function renderMonthlyRainChart(points, xDomain, xTicks) {
         tooltipTimeFormat: monthlyTooltipLabel,
         yTickDecimals: places,
         yTickPreferredStep: useMetric ? 1 : 0.1,
+        exportLabel: monthlyTrendsPeriodLabel(),
     });
 }
 
@@ -889,6 +917,18 @@ els.monthlyFromYear.addEventListener("change", () => clampMonthlyRange("from"));
 els.monthlyToMonth.addEventListener("change", () => clampMonthlyRange("to"));
 els.monthlyToYear.addEventListener("change", () => clampMonthlyRange("to"));
 els.monthlyGo.addEventListener("click", fetchMonthlyHistory);
+
+// Read live at click time (rather than baked in once) so the exported file
+// always names the month/year actually showing, not whatever was selected
+// when the page loaded.
+function historyTableLabel() {
+    const monthName = els.monthSelect.options[els.monthSelect.selectedIndex]?.textContent ?? "history";
+    return `history-${monthName}-${els.yearSelect.value}`;
+}
+addExportButtons(els.historyTableSection, {
+    onSvg: () => exportTableAsSvg(els.historyTableSection, historyTableLabel()),
+    onPng: () => exportTableAsPng(els.historyTableSection, historyTableLabel()),
+});
 
 populateSelects();
 const today = pacificToday();

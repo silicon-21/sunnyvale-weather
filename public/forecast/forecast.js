@@ -224,6 +224,16 @@ function hourAxisLabel(ms) {
     return `${weekdayFmt.format(new Date(ms))} ${hour}${dayPeriod}`;
 }
 
+// Unlike the dashboard/History pages, there's no fixed historical period a
+// forecast chart "is of" — it's always a rolling multi-day window starting
+// from whenever it was fetched, so the only meaningful thing to name an
+// export after (besides the chart itself) is today's date, same reasoning as
+// the Yearly Comparisons page's exports.
+function forecastExportLabel() {
+    const { year, month, day } = pacificToday();
+    return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
 function hourlyPoints() {
     return (forecast?.hourlyPeriods ?? []).map((p) => ({
         t: new Date(p.startTime).getTime(),
@@ -257,6 +267,7 @@ function renderHourlyTempChart(points, xDomain) {
         yFormat: (v) => `${round(v, 0)}${tempUnit}`,
         yAxisFormat: (v) => `${round(v, 0)}°`,
         xAxisFormat: hourAxisLabel,
+        exportLabel: forecastExportLabel(),
     });
 }
 
@@ -282,6 +293,7 @@ function renderHourlyWindSpeedChart(points, xDomain) {
         yFormat: (v) => `${formatFixed(v, 1)} ${speedUnit}`,
         yAxisFormat: (v) => `${round(v, 0)}`,
         xAxisFormat: hourAxisLabel,
+        exportLabel: forecastExportLabel(),
     });
 }
 
@@ -308,6 +320,7 @@ function renderHourlyWindDirChart(points, xDomain) {
         yTicks: WIND_DIR_TICKS,
         yFormat: (v) => `${round(v, 0)}°`,
         xAxisFormat: hourAxisLabel,
+        exportLabel: forecastExportLabel(),
     });
 }
 
@@ -327,6 +340,7 @@ function renderHourlyPopChart(points, xDomain) {
         yTicks: [0, 25, 50, 75, 100].map((v) => ({ value: v, label: `${v}%` })),
         yFormat: (v) => `${round(v, 0)}%`,
         xAxisFormat: hourAxisLabel,
+        exportLabel: forecastExportLabel(),
     });
 }
 
