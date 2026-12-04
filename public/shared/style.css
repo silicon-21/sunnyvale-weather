@@ -877,6 +877,10 @@ body {
     border-bottom: none;
 }
 
+.history-table .table-average-row-top td {
+    border-bottom: 2px solid var(--border-strong);
+}
+
 .history-table .record-year {
     color: var(--text-muted);
     font-size: 11px;

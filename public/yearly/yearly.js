@@ -81,6 +81,7 @@ const els = {
     unitToggle: document.getElementById("unit-toggle"),
     seasonTableSection: document.getElementById("season-rain-table-section"),
     seasonTableBody: document.getElementById("season-rain-table-body"),
+    seasonTableFoot: document.getElementById("season-rain-table-foot"),
     seasonTableTitle: document.getElementById("table-title")
 };
 
@@ -157,28 +158,71 @@ function monthPrecipTotal(byDate, calYear, calMonth, todayStr, todayLiveRainIn) 
     return null;
 }
 
+// NOAA climatological normals for Jul-Jun (inches), currently from the
+// 1991-2020 period — these only get revised once a decade, so they're
+// hardcoded rather than fetched.
+const CLIMATE_AVG_RAIN_IN = [0, 0.02, 0.06, 0.62, 1.46, 3.02, 3.23, 3.35, 2.44, 1.09, 0.41, 0.13];
+
+// Shared by both the hardcoded climatological row and the computed "our
+// average" row: lays out one row of already-aggregated month values (plus
+// their sum) the same way a per-season row does.
+function appendAverageRow(tbody, label, monthValues) {
+    const row = document.createElement("tr");
+    appendCell(row, label);
+    let total = 0;
+    let anyMonth = false;
+    for (const v of monthValues) {
+        appendCell(row, rainCellText(v));
+        if (typeof v === "number") {
+            total += v;
+            anyMonth = true;
+        }
+    }
+    appendCell(row, anyMonth ? rainCellText(total) : "–");
+    tbody.appendChild(row);
+    return row;
+}
+
 function renderSeasonRainTable(byDate, today, todayLiveRainIn) {
     const todayStr = `${today.year}-${pad2(today.month)}-${pad2(today.day)}`;
     els.seasonTableBody.innerHTML = "";
+    els.seasonTableFoot.innerHTML = "";
+
+    const climateRow = appendAverageRow(els.seasonTableBody, "Climate Avg", CLIMATE_AVG_RAIN_IN);
+    climateRow.className = "table-average-row-top";
+
+    // Column-wise sums/counts across all seasons so far, for the "our
+    // average" row below — a month only counts toward its average once it's
+    // actually been recorded (see monthPrecipTotal), so the current,
+    // still-in-progress season doesn't drag down months it hasn't reached
+    // yet.
+    const monthSums = SEASON_MONTHS.map(() => 0);
+    const monthCounts = SEASON_MONTHS.map(() => 0);
+
     for (const startYear of seasonStartYears(today)) {
         const row = document.createElement("tr");
         appendCell(row, seasonLabel(startYear));
 
         let seasonTotal = 0;
         let anyMonth = false;
-        for (const month of SEASON_MONTHS) {
+        SEASON_MONTHS.forEach((month, i) => {
             const calYear = month >= 7 ? startYear : startYear + 1;
             const total = monthPrecipTotal(byDate, calYear, month, todayStr, todayLiveRainIn);
             appendCell(row, rainCellText(total));
             if (typeof total === "number") {
                 seasonTotal += total;
                 anyMonth = true;
+                monthSums[i] += total;
+                monthCounts[i] += 1;
             }
-        }
+        });
         appendCell(row, anyMonth ? rainCellText(seasonTotal) : "–");
 
         els.seasonTableBody.appendChild(row);
     }
+
+    const monthAverages = monthSums.map((sum, i) => (monthCounts[i] > 0 ? sum / monthCounts[i] : null));
+    appendAverageRow(els.seasonTableFoot, "Our Avg", monthAverages);
 }
 
 // Synthetic season axis: Jul 1 - Jun 30, anchored at a non-leap reference
