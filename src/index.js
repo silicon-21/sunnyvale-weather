@@ -28,6 +28,27 @@ const PAGE_ASSET_PATHS = {
     "/yearly": "/yearly/",
 };
 
+// Before the current console (connected to Ambient Weather), the station
+// uploaded to Weather Underground's network under two now-retired personal
+// weather station IDs, covering the date ranges below (and only those —
+// the ~1-month gap between the two IDs, and the ~7 months between the
+// second ID and the new console taking over, were never uploaded anywhere
+// queryable, so a day in one of those gaps has no intraday data available
+// either way). Past days on or after WU_CUTOFF_DATE are served from Ambient
+// Weather instead (see handleHistory) — that's when the new console took
+// over reporting there.
+const WU_STATIONS = [
+    { start: "2018-09-12", end: "2019-08-11", stationId: "KCASUNNY203" },
+    { start: "2019-09-08", end: "2023-05-17", stationId: "KCASUNNY223" },
+];
+const WU_CUTOFF_DATE = "2023-12-01";
+const WU_API_BASE = "https://api.weather.com/v2/pws/history/all";
+
+function wuStationForDate(dateString) {
+    const station = WU_STATIONS.find((s) => dateString >= s.start && dateString <= s.end);
+    return station?.stationId ?? null;
+}
+
 // The Ambient Weather console was replaced on 2023-12-20 without
 // recalibrating its sea-level pressure offset for the station's ~40m
 // elevation, so every relative-pressure (baromrelin, and the spreadsheet's
@@ -55,7 +76,7 @@ export default {
         }
 
         if (url.pathname === "/api/history") {
-            return handleHistory(env, url.searchParams.get("date"));
+            return handleHistory(env, ctx, url.searchParams.get("date"));
         }
 
         if (url.pathname === "/api/season-rain") {
@@ -154,16 +175,24 @@ async function handleCurrent(env) {
 // and the today-only stats (todayHigh/sunshineHours/yesterday delta) are
 // skipped, since those are the main dashboard's and always mean *today*
 // regardless of what the graphs are showing.
-async function handleHistory(env, requestedDate) {
+async function handleHistory(env, ctx, requestedDate) {
+    const now = new Date();
+    const isValidDateString = typeof requestedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate);
+    const isToday = !isValidDateString || requestedDate === pacificDateString(now);
+
+    // A day this far back predates the current Ambient-connected console
+    // entirely (see WU_CUTOFF_DATE) — Ambient has nothing for it at any
+    // resolution, so it's served from Weather Underground's history instead.
+    if (!isToday && requestedDate < WU_CUTOFF_DATE) {
+        return handleHistoryFromWu(env, ctx, requestedDate);
+    }
+
     const { AMBIENT_API_KEY, AMBIENT_APPLICATION_KEY, AMBIENT_MAC_ADDRESS } = env;
 
     if (!AMBIENT_API_KEY || !AMBIENT_APPLICATION_KEY || !AMBIENT_MAC_ADDRESS) {
         return jsonResponse({ error: "Server is missing Ambient Weather credentials." }, 500);
     }
 
-    const now = new Date();
-    const isValidDateString = typeof requestedDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate);
-    const isToday = !isValidDateString || requestedDate === pacificDateString(now);
     const { dayStartMs, dayEndMs } = isToday ? pacificDayBoundsMs(now) : pacificDayBoundsMs(parsePacificDateString(requestedDate));
 
     const upstreamUrl = new URL(`https://api.ambientweather.net/v1/devices/${AMBIENT_MAC_ADDRESS}`);
@@ -264,6 +293,121 @@ async function handleHistory(env, requestedDate) {
         200,
         { "cache-control": "public, max-age=120" }
     );
+}
+
+// Weather Underground's "all observations" history gives one row per
+// upload interval for the day (the same shape Ambient's own per-day history
+// has), each already pre-aggregated into high/low/avg for that interval —
+// so, like Ambient's reading, it's treated as a single point using the
+// average. `epoch` is in seconds (unlike Ambient's millisecond `dateutc`).
+function wuObservationToPoint(obs) {
+    const imperial = obs.imperial ?? {};
+    const tempAvg = typeof imperial.tempAvg === "number" ? imperial.tempAvg : null;
+
+    // WU doesn't report a single "feels like" field the way Ambient does,
+    // but it does already compute both wind chill and heat index for the
+    // interval — picking between them the same way Ambient's own feelsLike
+    // does (wind chill when cold, heat index when hot, plain temp between)
+    // approximates it without reimplementing either formula.
+    let feelsLike = tempAvg;
+    if (typeof tempAvg === "number") {
+        if (tempAvg <= 50 && typeof imperial.windChillAvg === "number") feelsLike = imperial.windChillAvg;
+        else if (tempAvg >= 80 && typeof imperial.heatIndexAvg === "number") feelsLike = imperial.heatIndexAvg;
+    }
+
+    // No pressureAvg field exists here, only the interval's max/min.
+    const pressureMax = typeof imperial.pressureMax === "number" ? imperial.pressureMax : null;
+    const pressureMin = typeof imperial.pressureMin === "number" ? imperial.pressureMin : null;
+    const baromrelin = pressureMax !== null && pressureMin !== null ? (pressureMax + pressureMin) / 2 : pressureMax ?? pressureMin;
+
+    return {
+        t: obs.epoch * 1000,
+        tempf: tempAvg,
+        feelsLike,
+        dewPoint: typeof imperial.dewptAvg === "number" ? imperial.dewptAvg : null,
+        windspeedmph: typeof imperial.windspeedAvg === "number" ? imperial.windspeedAvg : null,
+        windgustmph: typeof imperial.windgustAvg === "number" ? imperial.windgustAvg : null,
+        winddir: typeof obs.winddirAvg === "number" ? obs.winddirAvg : null,
+        // precipTotal is already a running day-to-date total, and precipRate
+        // an instantaneous rate — the same roles dailyrainin/hourlyrainin
+        // play in Ambient's own data.
+        dailyrainin: typeof imperial.precipTotal === "number" ? imperial.precipTotal : null,
+        hourlyrainin: typeof imperial.precipRate === "number" ? imperial.precipRate : null,
+        // These predate the 2023-12-20 console swap entirely, so (unlike
+        // Ambient's own baromrelin) this never needs correctPressure.
+        baromrelin,
+        solarradiation: typeof obs.solarRadiationHigh === "number" ? obs.solarRadiationHigh : null,
+    };
+}
+
+async function fetchWuDayPoints(stationId, dateString, apiKey) {
+    const upstreamUrl = new URL(WU_API_BASE);
+    upstreamUrl.searchParams.set("stationId", stationId);
+    upstreamUrl.searchParams.set("format", "json");
+    upstreamUrl.searchParams.set("units", "e");
+    upstreamUrl.searchParams.set("date", dateString.replaceAll("-", ""));
+    upstreamUrl.searchParams.set("numericPrecision", "decimal");
+    upstreamUrl.searchParams.set("apiKey", apiKey);
+
+    let upstream;
+    try {
+        upstream = await fetch(upstreamUrl);
+    } catch (err) {
+        return { error: "Failed to reach Weather Underground." };
+    }
+
+    if (!upstream.ok) {
+        return { error: `Weather Underground returned ${upstream.status}` };
+    }
+
+    const body = await upstream.json();
+    const observations = Array.isArray(body?.observations) ? body.observations : [];
+    return { points: observations.map(wuObservationToPoint) };
+}
+
+// Serves a single past day's graph points from Weather Underground instead
+// of Ambient Weather, for days old enough to predate the current console
+// (see WU_CUTOFF_DATE in handleHistory). Every call here is necessarily a
+// past, already-closed day — WU is never used for "today" — so, like the
+// Ambient past-day branch above, results are cached hard: both in the
+// response's own Cache-Control and (if available) in HISTORY_CACHE, since a
+// closed historical day here is just as immutable as a closed day of
+// spreadsheet history.
+async function handleHistoryFromWu(env, ctx, dateString) {
+    const { WU_API_KEY, HISTORY_CACHE } = env;
+    if (!WU_API_KEY) {
+        return jsonResponse({ error: "Server is missing the Weather Underground API key." }, 500);
+    }
+
+    const stationId = wuStationForDate(dateString);
+    if (!stationId) {
+        return jsonResponse({ error: "No station on record for this date." }, 502);
+    }
+
+    const cacheKey = `wu:${stationId}:${dateString}`;
+    let points = HISTORY_CACHE ? await HISTORY_CACHE.get(cacheKey, "json") : null;
+
+    if (!points) {
+        const result = await fetchWuDayPoints(stationId, dateString, WU_API_KEY);
+        if (result.error) return jsonResponse({ error: result.error }, 502);
+
+        points = result.points;
+        if (points.length === 0) {
+            return jsonResponse({ error: "No history returned for this station." }, 502);
+        }
+        points.sort((a, b) => a.t - b.t);
+
+        if (HISTORY_CACHE) {
+            const write = HISTORY_CACHE.put(cacheKey, JSON.stringify(points), {
+                expirationTtl: HISTORY_CACHE_TTL_PAST_SECONDS,
+            });
+            if (ctx) ctx.waitUntil(write);
+            else await write;
+        }
+    }
+
+    const { dayStartMs, dayEndMs } = pacificDayBoundsMs(parsePacificDateString(dateString));
+    return jsonResponse({ dayStartMs, dayEndMs, points }, 200, { "cache-control": "public, max-age=86400" });
 }
 
 function pacificUtcOffsetMinutes(date) {
