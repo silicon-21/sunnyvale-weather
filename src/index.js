@@ -311,8 +311,8 @@ function wuObservationToPoint(obs) {
     // approximates it without reimplementing either formula.
     let feelsLike = tempAvg;
     if (typeof tempAvg === "number") {
-        if (tempAvg <= 50 && typeof imperial.windChillAvg === "number") feelsLike = imperial.windChillAvg;
-        else if (tempAvg >= 80 && typeof imperial.heatIndexAvg === "number") feelsLike = imperial.heatIndexAvg;
+        if (tempAvg <= 50 && typeof imperial.windchillAvg === "number") feelsLike = imperial.windchillAvg;
+        else if (tempAvg >= 80 && typeof imperial.heatindexAvg === "number") feelsLike = imperial.heatindexAvg;
     }
 
     // No pressureAvg field exists here, only the interval's max/min.
@@ -384,7 +384,13 @@ async function handleHistoryFromWu(env, ctx, dateString) {
         return jsonResponse({ error: "No station on record for this date." }, 502);
     }
 
-    const cacheKey = `wu:${stationId}:${dateString}`;
+    // Bumped to v2 when a wuObservationToPoint field-mapping bug (wrong
+    // casing on the wind chill/heat index field names, silently making
+    // feelsLike always equal plain temp) was fixed, so any day already
+    // cached under the old key with the wrong values gets refetched instead
+    // of served stale for the rest of its TTL. The orphaned v1 entries just
+    // expire on their own original schedule.
+    const cacheKey = `wu:v2:${stationId}:${dateString}`;
     let points = HISTORY_CACHE ? await HISTORY_CACHE.get(cacheKey, "json") : null;
 
     if (!points) {
