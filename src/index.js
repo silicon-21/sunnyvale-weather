@@ -47,7 +47,7 @@ function correctPressure(value, dateString) {
 }
 
 export default {
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
         const url = new URL(request.url);
 
         if (url.pathname === "/api/current") {
@@ -59,11 +59,11 @@ export default {
         }
 
         if (url.pathname === "/api/season-rain") {
-            return handleSeasonRain();
+            return handleSeasonRain(env, ctx);
         }
 
         if (url.pathname === "/api/month-rain") {
-            return handleMonthRain();
+            return handleMonthRain(env, ctx);
         }
 
         if (url.pathname === "/api/forecast") {
@@ -71,11 +71,11 @@ export default {
         }
 
         if (url.pathname === "/api/history-range") {
-            return handleHistoryRange(url.searchParams.get("start"), url.searchParams.get("end"));
+            return handleHistoryRange(env, ctx, url.searchParams.get("start"), url.searchParams.get("end"));
         }
 
         if (url.pathname === "/api/month-records") {
-            return handleMonthRecords(url.searchParams.get("month"));
+            return handleMonthRecords(env, ctx, url.searchParams.get("month"));
         }
 
         // Each page's HTML lives under its own folder (public/<page>/index.html)
@@ -318,9 +318,42 @@ function getRainSeasonStart(now) {
     return `${seasonYear}-07-01`;
 }
 
+// A cached range whose `end` date has already fully elapsed (per the Pacific
+// calendar) describes only immutable spreadsheet history, so it's kept a
+// long time — long enough that repeat requests for the same span (the
+// common case: every page here always asks for the same month/year-aligned
+// boundaries) essentially never re-hit the Apps Script endpoint, which is
+// what's been tripping its per-account simultaneous-execution quota (see the
+// 429s). It's finite rather than permanent so a hand-corrected row in the
+// spreadsheet still surfaces within a bounded window without needing a
+// manual purge (see purgeHistoryCache below for an immediate one). A range
+// that still touches today or later is still being filled in by the station,
+// so it only gets a short cache lifetime — long enough to absorb a burst of
+// concurrent page loads, not so long that today's still-accumulating figures
+// go stale.
+const HISTORY_CACHE_TTL_PAST_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const HISTORY_CACHE_TTL_LIVE_SECONDS = 60 * 60; // 1 hour
+
+function historyCacheKey(startDate, endDate) {
+    return `hist:${startDate}:${endDate ?? ""}`;
+}
+
 // Fetches the spreadsheet's daily rows over [startDate, endDate] (endDate
-// omitted means "through today", per the sheet API's own default).
-async function fetchSheetRows(startDate, endDate) {
+// omitted means "through today", per the sheet API's own default), through a
+// KV cache keyed on that exact [startDate, endDate] pair — see
+// HISTORY_CACHE_TTL_PAST_SECONDS above for why. `ctx` is optional (and the
+// whole cache is skipped if `env.HISTORY_CACHE` isn't bound, e.g. in an
+// environment that hasn't set the binding up) so this still works as a
+// plain passthrough if either is omitted.
+async function fetchSheetRows(startDate, endDate, env, ctx) {
+    const cache = env?.HISTORY_CACHE;
+    const cacheKey = cache ? historyCacheKey(startDate, endDate) : null;
+
+    if (cacheKey) {
+        const cached = await cache.get(cacheKey, "json");
+        if (cached) return { rows: cached };
+    }
+
     const upstreamUrl = new URL(SHEETS_API_URL);
     upstreamUrl.searchParams.set("start", startDate);
     if (endDate) upstreamUrl.searchParams.set("end", endDate);
@@ -339,6 +372,18 @@ async function fetchSheetRows(startDate, endDate) {
     const rows = await upstream.json();
     if (!Array.isArray(rows)) {
         return { error: "Unexpected spreadsheet response shape." };
+    }
+
+    if (cacheKey) {
+        const isPast = !!endDate && endDate < pacificDateString(new Date());
+        const ttl = isPast ? HISTORY_CACHE_TTL_PAST_SECONDS : HISTORY_CACHE_TTL_LIVE_SECONDS;
+        const write = cache.put(cacheKey, JSON.stringify(rows), { expirationTtl: ttl });
+        // Don't make the caller wait on the cache write; still let the Worker
+        // finish it after the response has gone out, instead of risking it
+        // getting cut off mid-write if `ctx` isn't available to keep the
+        // Worker alive for it.
+        if (ctx) ctx.waitUntil(write);
+        else await write;
     }
 
     return { rows };
@@ -368,7 +413,7 @@ function tempRange(rows) {
 // same reason: the spreadsheet and station occasionally disagree on today's
 // still-in-progress numbers) as handleMonthRain. Ambient Weather's device
 // only tracks day/week/month/year/total rain, nothing season-scoped.
-async function handleSeasonRain() {
+async function handleSeasonRain(env, ctx) {
     const now = new Date();
     const seasonStart = getRainSeasonStart(now);
     const yesterday = pacificDateString(new Date(now.getTime() - 24 * 60 * 60 * 1000));
@@ -377,7 +422,7 @@ async function handleSeasonRain() {
         return jsonResponse({ seasonToYesterdayIn: 0, seasonStart }, 200, { "cache-control": "public, max-age=3600" });
     }
 
-    const { rows, error } = await fetchSheetRows(seasonStart, yesterday);
+    const { rows, error } = await fetchSheetRows(seasonStart, yesterday, env, ctx);
     if (error) return jsonResponse({ error }, 502);
 
     return jsonResponse(
@@ -393,7 +438,7 @@ async function handleSeasonRain() {
 // the station occasionally disagree on today's still-in-progress numbers
 // (station hiccups), so a bad spreadsheet row for today can't throw off the
 // whole month.
-async function handleMonthRain() {
+async function handleMonthRain(env, ctx) {
     const now = new Date();
     const { year, month } = pacificDateParts(now);
     const monthStart = `${year}-${String(month).padStart(2, "0")}-01`;
@@ -407,7 +452,7 @@ async function handleMonthRain() {
         );
     }
 
-    const { rows, error } = await fetchSheetRows(monthStart, yesterday);
+    const { rows, error } = await fetchSheetRows(monthStart, yesterday, env, ctx);
     if (error) return jsonResponse({ error }, 502);
 
     const { high, low } = tempRange(rows);
@@ -429,13 +474,13 @@ async function handleMonthRain() {
 // tiles — Ambient Weather's own history endpoint only retains a rolling
 // window, not the years of daily data the History tab's month/year charts
 // need. `start`/`end` are both required "YYYY-MM-DD" strings.
-async function handleHistoryRange(start, end) {
+async function handleHistoryRange(env, ctx, start, end) {
     const isDateString = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
     if (!isDateString(start) || !isDateString(end)) {
         return jsonResponse({ error: "start and end must be YYYY-MM-DD dates." }, 400);
     }
 
-    const { rows, error } = await fetchSheetRows(start, end);
+    const { rows, error } = await fetchSheetRows(start, end, env, ctx);
     if (error) return jsonResponse({ error }, 502);
 
     return jsonResponse(
@@ -484,7 +529,7 @@ function daysInMonth(year, month) {
 // year the spreadsheet has data for — backs the History tab's monthly table.
 // Queried as one request per year (rather than one big multi-year range)
 // since only ~1/12th of each year's rows are actually wanted.
-async function handleMonthRecords(monthParam) {
+async function handleMonthRecords(env, ctx, monthParam) {
     const month = Number(monthParam);
     if (!Number.isInteger(month) || month < 1 || month > 12) {
         return jsonResponse({ error: "month must be an integer from 1 to 12." }, 400);
@@ -496,7 +541,9 @@ async function handleMonthRecords(monthParam) {
 
     const monthStr = String(month).padStart(2, "0");
     const results = await Promise.all(
-        years.map((y) => fetchSheetRows(`${y}-${monthStr}-01`, `${y}-${monthStr}-${String(daysInMonth(y, month)).padStart(2, "0")}`))
+        years.map((y) =>
+            fetchSheetRows(`${y}-${monthStr}-01`, `${y}-${monthStr}-${String(daysInMonth(y, month)).padStart(2, "0")}`, env, ctx)
+        )
     );
 
     // Keyed by day-of-month (1-31); tracks the record low/high/precip seen
