@@ -54,18 +54,67 @@ function wuStationForDate(dateString) {
 // elevation, so every relative-pressure (baromrelin, and the spreadsheet's
 // derived hPa columns) reading since then reads gauge pressure rather than
 // true sea-level pressure. This factor is multiplicative, so it's the same
-// whether applied in inHg or hPa, and is applied to every observation dated
-// after the swap until the console itself is recalibrated.
+// whether applied in inHg or hPa. The console was properly recalibrated on
+// 2026-12-29 at 2:40 PM Pacific (inclusive), so the correction only spans
+// readings strictly after the swap and no later than that instant.
 const PRESSURE_CORRECTION_FACTOR = 1.0064016173;
 const PRESSURE_CORRECTION_CUTOFF_DATE = "2023-12-20";
 const PRESSURE_CORRECTION_CUTOFF_MS = pacificDayBoundsMs(parsePacificDateString(PRESSURE_CORRECTION_CUTOFF_DATE)).dayEndMs;
+const PRESSURE_CORRECTION_END_DATE = "2026-12-29";
+const PRESSURE_CORRECTION_END_MS =
+    pacificDayBoundsMs(parsePacificDateString(PRESSURE_CORRECTION_END_DATE)).dayStartMs + (14 * 60 + 40) * 60_000;
 
 // `dateString` is a "YYYY-MM-DD" spreadsheet date; lexicographic comparison
 // works directly on that format.
 function correctPressure(value, dateString) {
     if (typeof value !== "number") return value;
-    return dateString > PRESSURE_CORRECTION_CUTOFF_DATE ? value * PRESSURE_CORRECTION_FACTOR : value;
+    return dateString > PRESSURE_CORRECTION_CUTOFF_DATE && dateString <= PRESSURE_CORRECTION_END_DATE
+        ? value * PRESSURE_CORRECTION_FACTOR
+        : value;
 }
+
+// Same console swap also left the wind vane reporting 90° short of true
+// (e.g. a reading of 20° was actually 110°) until it was recalibrated on
+// 2026-12-29 at 2:55 PM Pacific (exclusive — that reading itself is already
+// correct). Reuses the pressure fix's swap boundary as the correction's
+// start, since it's the same console install.
+const WIND_DIR_CORRECTION_AMBIENT_DEGREES = 90;
+const WIND_DIR_CORRECTION_AMBIENT_START_MS = PRESSURE_CORRECTION_CUTOFF_MS;
+const WIND_DIR_CORRECTION_AMBIENT_END_MS =
+    pacificDayBoundsMs(parsePacificDateString("2026-12-29")).dayStartMs + (14 * 60 + 55) * 60_000;
+
+function correctAmbientWindDir(deg, dateUtcMs) {
+    if (typeof deg !== "number") return deg;
+    if (dateUtcMs >= WIND_DIR_CORRECTION_AMBIENT_START_MS && dateUtcMs < WIND_DIR_CORRECTION_AMBIENT_END_MS) {
+        return ((deg + WIND_DIR_CORRECTION_AMBIENT_DEGREES) % 360 + 360) % 360;
+    }
+    return deg;
+}
+
+// The older of the two retired Weather Underground stations (see
+// WU_STATIONS) had its own, unrelated wind vane offset — about 40° the
+// other way (e.g. a reading of 20° was actually 340°) — for its entire
+// reporting stretch. The earlier KCASUNNY203 stretch's own readings were
+// confirmed accurate and need no correction.
+const WIND_DIR_CORRECTION_WU_STATION_ID = "KCASUNNY223";
+const WIND_DIR_CORRECTION_WU_DEGREES = -40;
+
+function correctWuWindDir(deg, stationId) {
+    if (typeof deg !== "number") return deg;
+    if (stationId === WIND_DIR_CORRECTION_WU_STATION_ID) {
+        return ((deg + WIND_DIR_CORRECTION_WU_DEGREES) % 360 + 360) % 360;
+    }
+    return deg;
+}
+
+// A console glitch during the 2026-12-29 2:40 PM pressure recalibration (see
+// PRESSURE_CORRECTION_END_DATE) produced one bad reading: baromrelin spiked
+// and dailyrainin reset to 0 for a single 5-minute interval. Overridden with
+// the station owner's known-good values for that instant, taken from the
+// readings immediately before and after it.
+const MISCALIBRATION_GLITCH_MS = 1798584480000;
+const MISCALIBRATION_GLITCH_BAROMRELIN = 29.63;
+const MISCALIBRATION_GLITCH_DAILYRAININ = 0.15;
 
 export default {
     async fetch(request, env, ctx) {
@@ -155,11 +204,17 @@ async function handleCurrent(env) {
     }
 
     // The live reading is always "now," which is always after the
-    // uncalibrated-console cutoff, so it's always corrected.
-    const lastData =
-        typeof device.lastData.baromrelin === "number"
-            ? { ...device.lastData, baromrelin: device.lastData.baromrelin * PRESSURE_CORRECTION_FACTOR }
-            : device.lastData;
+    // uncalibrated-console cutoff, but — unlike a past reading — whether
+    // it's also before each fix's own end instant depends on when this
+    // request happens to land.
+    const nowMs = Date.now();
+    let lastData = device.lastData;
+    if (typeof lastData.baromrelin === "number" && nowMs <= PRESSURE_CORRECTION_END_MS) {
+        lastData = { ...lastData, baromrelin: lastData.baromrelin * PRESSURE_CORRECTION_FACTOR };
+    }
+    if (typeof lastData.winddir === "number") {
+        lastData = { ...lastData, winddir: correctAmbientWindDir(lastData.winddir, nowMs) };
+    }
 
     return jsonResponse(lastData, 200, { "cache-control": "public, max-age=30" });
 }
@@ -248,6 +303,7 @@ async function handleHistory(env, ctx, requestedDate) {
         if (typeof r.solarradiation === "number" && r.solarradiation > SUNSHINE_THRESHOLD_WM2) {
             sunshinePoints++;
         }
+        const isGlitch = r.dateutc === MISCALIBRATION_GLITCH_MS;
         points.push({
             t: r.dateutc,
             tempf: r.tempf,
@@ -255,13 +311,16 @@ async function handleHistory(env, ctx, requestedDate) {
             dewPoint: r.dewPoint,
             windspeedmph: r.windspeedmph,
             windgustmph: r.windgustmph,
-            winddir: r.winddir,
-            dailyrainin: r.dailyrainin,
+            winddir: correctAmbientWindDir(r.winddir, r.dateutc),
+            dailyrainin: isGlitch ? MISCALIBRATION_GLITCH_DAILYRAININ : r.dailyrainin,
             hourlyrainin: r.hourlyrainin,
-            baromrelin:
-                typeof r.baromrelin === "number" && r.dateutc >= PRESSURE_CORRECTION_CUTOFF_MS
-                    ? r.baromrelin * PRESSURE_CORRECTION_FACTOR
-                    : r.baromrelin,
+            baromrelin: isGlitch
+                ? MISCALIBRATION_GLITCH_BAROMRELIN
+                : typeof r.baromrelin === "number" &&
+                    r.dateutc >= PRESSURE_CORRECTION_CUTOFF_MS &&
+                    r.dateutc <= PRESSURE_CORRECTION_END_MS
+                  ? r.baromrelin * PRESSURE_CORRECTION_FACTOR
+                  : r.baromrelin,
             solarradiation: r.solarradiation,
         });
     }
@@ -300,7 +359,7 @@ async function handleHistory(env, ctx, requestedDate) {
 // has), each already pre-aggregated into high/low/avg for that interval —
 // so, like Ambient's reading, it's treated as a single point using the
 // average. `epoch` is in seconds (unlike Ambient's millisecond `dateutc`).
-function wuObservationToPoint(obs) {
+function wuObservationToPoint(obs, stationId) {
     const imperial = obs.imperial ?? {};
     const tempAvg = typeof imperial.tempAvg === "number" ? imperial.tempAvg : null;
 
@@ -327,7 +386,7 @@ function wuObservationToPoint(obs) {
         dewPoint: typeof imperial.dewptAvg === "number" ? imperial.dewptAvg : null,
         windspeedmph: typeof imperial.windspeedAvg === "number" ? imperial.windspeedAvg : null,
         windgustmph: typeof imperial.windgustAvg === "number" ? imperial.windgustAvg : null,
-        winddir: typeof obs.winddirAvg === "number" ? obs.winddirAvg : null,
+        winddir: correctWuWindDir(typeof obs.winddirAvg === "number" ? obs.winddirAvg : null, stationId),
         // precipTotal is already a running day-to-date total, and precipRate
         // an instantaneous rate — the same roles dailyrainin/hourlyrainin
         // play in Ambient's own data.
@@ -362,7 +421,7 @@ async function fetchWuDayPoints(stationId, dateString, apiKey) {
 
     const body = await upstream.json();
     const observations = Array.isArray(body?.observations) ? body.observations : [];
-    return { points: observations.map(wuObservationToPoint) };
+    return { points: observations.map((obs) => wuObservationToPoint(obs, stationId)) };
 }
 
 // Serves a single past day's graph points from Weather Underground instead
@@ -384,13 +443,13 @@ async function handleHistoryFromWu(env, ctx, dateString) {
         return jsonResponse({ error: "No station on record for this date." }, 502);
     }
 
-    // Bumped to v2 when a wuObservationToPoint field-mapping bug (wrong
-    // casing on the wind chill/heat index field names, silently making
-    // feelsLike always equal plain temp) was fixed, so any day already
-    // cached under the old key with the wrong values gets refetched instead
-    // of served stale for the rest of its TTL. The orphaned v1 entries just
-    // expire on their own original schedule.
-    const cacheKey = `wu:v2:${stationId}:${dateString}`;
+    // Bumped each time a wuObservationToPoint mapping bug is fixed (v2: wrong
+    // casing on the wind chill/heat index field names; v3: the KCASUNNY223
+    // wind-direction offset correction), so any day already cached under an
+    // older key with the wrong values gets refetched instead of served stale
+    // for the rest of its TTL. Orphaned older-version entries just expire on
+    // their own original schedule.
+    const cacheKey = `wu:v3:${stationId}:${dateString}`;
     let points = HISTORY_CACHE ? await HISTORY_CACHE.get(cacheKey, "json") : null;
 
     if (!points) {
