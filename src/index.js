@@ -65,10 +65,14 @@ const PRESSURE_CORRECTION_END_MS =
     pacificDayBoundsMs(parsePacificDateString(PRESSURE_CORRECTION_END_DATE)).dayStartMs + (14 * 60 + 40) * 60_000;
 
 // `dateString` is a "YYYY-MM-DD" spreadsheet date; lexicographic comparison
-// works directly on that format.
+// works directly on that format. The spreadsheet only has day-granularity
+// stats, so there's no way to apply the correction to just the pre-2:40 PM
+// portion of the recalibration day itself — it's excluded entirely, along
+// with every day after it, rather than corrected as if the whole day still
+// needed it.
 function correctPressure(value, dateString) {
     if (typeof value !== "number") return value;
-    return dateString > PRESSURE_CORRECTION_CUTOFF_DATE && dateString <= PRESSURE_CORRECTION_END_DATE
+    return dateString > PRESSURE_CORRECTION_CUTOFF_DATE && dateString < PRESSURE_CORRECTION_END_DATE
         ? value * PRESSURE_CORRECTION_FACTOR
         : value;
 }
