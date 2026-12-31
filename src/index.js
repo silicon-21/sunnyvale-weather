@@ -64,17 +64,50 @@ const PRESSURE_CORRECTION_END_DATE = "2026-12-29";
 const PRESSURE_CORRECTION_END_MS =
     pacificDayBoundsMs(parsePacificDateString(PRESSURE_CORRECTION_END_DATE)).dayStartMs + (14 * 60 + 40) * 60_000;
 
+// A power reset on the console before this one erased its own calibration
+// settings, leaving every relative-pressure reading off by a smaller,
+// different factor for its own window — found by comparing against nearby
+// Moffett Field history. This predates PRESSURE_CORRECTION_CUTOFF_DATE's own
+// window entirely (that one starts the day after this one ends), and
+// applies across every source that carries a reading from this stretch: the
+// spreadsheet, the WU-sourced graphs (through WU's own May 17, 2023
+// cutoff), and the short stretch (Dec 1-19, 2023) still within Ambient's own
+// retention window.
+const PRESSURE_CORRECTION_2_FACTOR = 1.0045;
+const PRESSURE_CORRECTION_2_START_DATE = "2022-10-26";
+const PRESSURE_CORRECTION_2_END_DATE = "2023-12-19";
+const PRESSURE_CORRECTION_2_START_MS = pacificDayBoundsMs(parsePacificDateString(PRESSURE_CORRECTION_2_START_DATE)).dayStartMs;
+const PRESSURE_CORRECTION_2_END_MS = pacificDayBoundsMs(parsePacificDateString(PRESSURE_CORRECTION_2_END_DATE)).dayEndMs;
+
 // `dateString` is a "YYYY-MM-DD" spreadsheet date; lexicographic comparison
 // works directly on that format. The spreadsheet only has day-granularity
-// stats, so there's no way to apply the correction to just the pre-2:40 PM
-// portion of the recalibration day itself — it's excluded entirely, along
-// with every day after it, rather than corrected as if the whole day still
-// needed it.
+// stats, so there's no way to apply the newer correction to just the
+// pre-2:40 PM portion of that recalibration day itself — it's excluded
+// entirely, along with every day after it, rather than corrected as if the
+// whole day still needed it.
 function correctPressure(value, dateString) {
     if (typeof value !== "number") return value;
-    return dateString > PRESSURE_CORRECTION_CUTOFF_DATE && dateString < PRESSURE_CORRECTION_END_DATE
-        ? value * PRESSURE_CORRECTION_FACTOR
-        : value;
+    if (dateString >= PRESSURE_CORRECTION_2_START_DATE && dateString <= PRESSURE_CORRECTION_2_END_DATE) {
+        return value * PRESSURE_CORRECTION_2_FACTOR;
+    }
+    if (dateString > PRESSURE_CORRECTION_CUTOFF_DATE && dateString < PRESSURE_CORRECTION_END_DATE) {
+        return value * PRESSURE_CORRECTION_FACTOR;
+    }
+    return value;
+}
+
+// Same two windows, but for a millisecond timestamp instead of a
+// spreadsheet date string — used by the per-point Ambient and WU graph
+// data, both of which can resolve a reading's time of day precisely.
+function correctBaromrelin(value, dateUtcMs) {
+    if (typeof value !== "number") return value;
+    if (dateUtcMs >= PRESSURE_CORRECTION_2_START_MS && dateUtcMs < PRESSURE_CORRECTION_2_END_MS) {
+        return value * PRESSURE_CORRECTION_2_FACTOR;
+    }
+    if (dateUtcMs >= PRESSURE_CORRECTION_CUTOFF_MS && dateUtcMs <= PRESSURE_CORRECTION_END_MS) {
+        return value * PRESSURE_CORRECTION_FACTOR;
+    }
+    return value;
 }
 
 // Same console swap also left the wind vane reporting 90° short of true
@@ -318,13 +351,7 @@ async function handleHistory(env, ctx, requestedDate) {
             winddir: correctAmbientWindDir(r.winddir, r.dateutc),
             dailyrainin: isGlitch ? MISCALIBRATION_GLITCH_DAILYRAININ : r.dailyrainin,
             hourlyrainin: r.hourlyrainin,
-            baromrelin: isGlitch
-                ? MISCALIBRATION_GLITCH_BAROMRELIN
-                : typeof r.baromrelin === "number" &&
-                    r.dateutc >= PRESSURE_CORRECTION_CUTOFF_MS &&
-                    r.dateutc <= PRESSURE_CORRECTION_END_MS
-                  ? r.baromrelin * PRESSURE_CORRECTION_FACTOR
-                  : r.baromrelin,
+            baromrelin: isGlitch ? MISCALIBRATION_GLITCH_BAROMRELIN : correctBaromrelin(r.baromrelin, r.dateutc),
             solarradiation: r.solarradiation,
         });
     }
@@ -396,9 +423,11 @@ function wuObservationToPoint(obs, stationId) {
         // play in Ambient's own data.
         dailyrainin: typeof imperial.precipTotal === "number" ? imperial.precipTotal : null,
         hourlyrainin: typeof imperial.precipRate === "number" ? imperial.precipRate : null,
-        // These predate the 2023-12-20 console swap entirely, so (unlike
-        // Ambient's own baromrelin) this never needs correctPressure.
-        baromrelin,
+        // These predate the 2023-12-20 console swap, so they never need that
+        // swap's own correction — but the earlier, different-console
+        // miscalibration (PRESSURE_CORRECTION_2_*) overlaps the start of
+        // WU's own reporting window and does still apply here.
+        baromrelin: correctBaromrelin(baromrelin, obs.epoch * 1000),
         solarradiation: typeof obs.solarRadiationHigh === "number" ? obs.solarRadiationHigh : null,
     };
 }
@@ -449,11 +478,12 @@ async function handleHistoryFromWu(env, ctx, dateString) {
 
     // Bumped each time a wuObservationToPoint mapping bug is fixed (v2: wrong
     // casing on the wind chill/heat index field names; v3: the KCASUNNY223
-    // wind-direction offset correction), so any day already cached under an
-    // older key with the wrong values gets refetched instead of served stale
-    // for the rest of its TTL. Orphaned older-version entries just expire on
-    // their own original schedule.
-    const cacheKey = `wu:v3:${stationId}:${dateString}`;
+    // wind-direction offset correction; v4: the pre-2023-12-20 pressure
+    // offset correction), so any day already cached under an older key with
+    // the wrong values gets refetched instead of served stale for the rest
+    // of its TTL. Orphaned older-version entries just expire on their own
+    // original schedule.
+    const cacheKey = `wu:v4:${stationId}:${dateString}`;
     let points = HISTORY_CACHE ? await HISTORY_CACHE.get(cacheKey, "json") : null;
 
     if (!points) {
