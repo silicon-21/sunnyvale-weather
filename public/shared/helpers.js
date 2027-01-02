@@ -100,3 +100,71 @@ function pacificToday() {
     const get = (type) => Number(parts.find((p) => p.type === type).value);
     return { year: get("year"), month: get("month"), day: get("day") };
 }
+
+// 1991-2020 PRISM daily climate normals for the station's coordinates —
+// shared by the History, Yearly Comparisons, and (eventually) Climatology
+// pages, so it lives here rather than duplicated per page. A static asset
+// under public/ (plain CSV, not a Worker route) since it only changes once
+// a decade; see public/climatology/ for the file itself.
+const CLIMATOLOGY_CSV_URL =
+    "/climatology/PRISM_ppt_tmin_tmean_tmax_stable_800m_daily_normals_37.3696_-122.0520.csv";
+
+const CLIMATOLOGY_MONTH_NAMES = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+];
+
+// Every caller looks a day up by calendar month/day only (never a year) —
+// this is the one place that string gets built, so every lookup agrees on
+// its shape.
+function climatologyDayKey(month, day) {
+    return `${month}-${day}`;
+}
+
+// The file has 10 metadata lines before its header row (see the file
+// itself), then one row per calendar day — including February 29, which
+// PRISM gives its own normal for rather than leaving it to be interpolated
+// — as "Month-DD,ppt,tmin,tmean,tmax" with no year. Returns a Map keyed by
+// climatologyDayKey(month, day) to { ppt, tmin, tmean, tmax } (inches/°F).
+function parseClimatologyCsv(text) {
+    const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+    const headerIndex = lines.findIndex((line) => line.startsWith("Date,"));
+    const byDay = new Map();
+    for (const line of lines.slice(headerIndex + 1)) {
+        const [dateLabel, ppt, tmin, tmean, tmax] = line.split(",");
+        const [monthName, dayStr] = dateLabel.split("-");
+        const month = CLIMATOLOGY_MONTH_NAMES.indexOf(monthName) + 1;
+        byDay.set(climatologyDayKey(month, Number(dayStr)), {
+            ppt: Number(ppt),
+            tmin: Number(tmin),
+            tmean: Number(tmean),
+            tmax: Number(tmax),
+        });
+    }
+    return byDay;
+}
+
+// Fetched once and memoized (every page that needs it calls this rather
+// than fetching the CSV itself), since it's the same file for everyone and
+// never changes within a page load.
+let climatologyPromise = null;
+function fetchClimatologyNormals() {
+    if (!climatologyPromise) {
+        climatologyPromise = fetch(CLIMATOLOGY_CSV_URL)
+            .then((res) => {
+                if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+                return res.text();
+            })
+            .then(parseClimatologyCsv);
+    }
+    return climatologyPromise;
+}
+
+// Looks up a "YYYY-MM-DD" date's normal in a Map from parseClimatologyCsv,
+// ignoring its year — or null if that map isn't loaded (yet, or at all; the
+// CSV fetch is best-effort) or the day isn't in it.
+function climatologyForDate(byDay, dateString) {
+    if (!byDay) return null;
+    const [, month, day] = dateString.split("-").map(Number);
+    return byDay.get(climatologyDayKey(month, day)) ?? null;
+}

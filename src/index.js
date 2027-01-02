@@ -734,9 +734,6 @@ async function handleHistoryRange(env, ctx, start, end) {
                 meanF: typeof row["Daily Mean (F)"] === "number" ? row["Daily Mean (F)"] : null,
                 lowF: typeof row["Low Temp (F)"] === "number" ? row["Low Temp (F)"] : null,
                 precipIn: typeof row["Precip (in)"] === "number" ? row["Precip (in)"] : null,
-                avgHighF: typeof row["Avg High Temp (F)"] === "number" ? row["Avg High Temp (F)"] : null,
-                avgMeanF: typeof row["Avg Daily Mean(F)"] === "number" ? row["Avg Daily Mean(F)"] : null,
-                avgLowF: typeof row["Avg Low Temp (F)"] === "number" ? row["Avg Low Temp (F)"] : null,
                 pressureHighHpa: correctPressure(
                     typeof row["Pressure High (hPa)"] === "number" ? row["Pressure High (hPa)"] : null,
                     row["Date"]

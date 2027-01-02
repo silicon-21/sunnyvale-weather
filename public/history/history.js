@@ -35,6 +35,10 @@ const els = {
 let useMetric = localStorage.getItem("units") === "metric";
 let rangeMode = "month"; // "month" | "year"
 let days = [];
+// 1991-2020 PRISM daily normals (see helpers.js) — null until fetchClimatologyNormals()
+// resolves (or if it fails), in which case the Avg High/Mean/Low series/columns
+// just render as gaps until it does.
+let climatologyByDay = null;
 // Per-day record low/high/precip (and the year each happened), across every
 // year on record for the selected month — null in year mode, where the
 // table doesn't show. Keyed by day-of-month via recordsByDay() below.
@@ -688,12 +692,13 @@ function renderHistoryTable() {
     for (const d of days) {
         const row = document.createElement("tr");
         const record = recordsByDay.get(dayOfMonth(d.date));
+        const clim = climatologyForDate(climatologyByDay, d.date);
 
         appendCell(row, String(dayOfMonth(d.date)));
         appendCell(row, tempCellText(d.highF));
         appendCell(row, tempCellText(d.lowF));
-        appendCell(row, tempCellText(d.avgHighF));
-        appendCell(row, tempCellText(d.avgLowF));
+        appendCell(row, tempCellText(clim?.tmax));
+        appendCell(row, tempCellText(clim?.tmin));
         appendRecordCell(row, record?.recordHighF, record?.recordHighYear, tempCellText);
         appendRecordCell(row, record?.recordLowF, record?.recordLowYear, tempCellText);
         appendCell(row, rainCellText(d.precipIn));
@@ -711,8 +716,8 @@ function renderHistoryTable() {
     appendCell(footRow, "Month");
     appendCell(footRow, tempCellText(average(days.map((d) => d.highF))));
     appendCell(footRow, tempCellText(average(days.map((d) => d.lowF))));
-    appendCell(footRow, tempCellText(average(days.map((d) => d.avgHighF))));
-    appendCell(footRow, tempCellText(average(days.map((d) => d.avgLowF))));
+    appendCell(footRow, tempCellText(average(days.map((d) => climatologyForDate(climatologyByDay, d.date)?.tmax))));
+    appendCell(footRow, tempCellText(average(days.map((d) => climatologyForDate(climatologyByDay, d.date)?.tmin))));
     appendCell(footRow, "–");
     appendCell(footRow, "–");
     appendCell(footRow, rainCellText(total(days.map((d) => d.precipIn))));
@@ -748,18 +753,21 @@ function render() {
         return;
     }
 
-    const points = days.map((d) => ({
-        t: dayToMs(d.date),
-        highF: d.highF,
-        meanF: d.meanF,
-        lowF: d.lowF,
-        precipIn: d.precipIn,
-        avgHighF: d.avgHighF,
-        avgMeanF: d.avgMeanF,
-        avgLowF: d.avgLowF,
-        pressureAvgHpa: d.pressureAvgHpa,
-        sunshineHrs: d.sunshineHrs,
-    }));
+    const points = days.map((d) => {
+        const clim = climatologyForDate(climatologyByDay, d.date);
+        return {
+            t: dayToMs(d.date),
+            highF: d.highF,
+            meanF: d.meanF,
+            lowF: d.lowF,
+            precipIn: d.precipIn,
+            avgHighF: clim?.tmax ?? null,
+            avgMeanF: clim?.tmean ?? null,
+            avgLowF: clim?.tmin ?? null,
+            pressureAvgHpa: d.pressureAvgHpa,
+            sunshineHrs: d.sunshineHrs,
+        };
+    });
     // A single-row month (e.g. viewing the current month on its first day)
     // would otherwise collapse the x-domain to one instant and divide by
     // zero in the chart's scale — padded a half day either side instead.
@@ -936,6 +944,16 @@ els.monthSelect.value = String(today.month);
 els.yearSelect.value = String(today.year);
 updateControlsVisibility();
 fetchHistory();
+
+// Best-effort and independent of the main history fetch: the daily
+// section's Avg High/Mean/Low series/columns just render as gaps until
+// this resolves, rather than blocking the rest of the page on it.
+fetchClimatologyNormals()
+    .then((byDay) => {
+        climatologyByDay = byDay;
+        render();
+    })
+    .catch((err) => console.error(err));
 
 // Monthly Trends defaults to the current calendar year, same convention as
 // the daily section's own "Year" range mode (full Jan-Dec even if the year

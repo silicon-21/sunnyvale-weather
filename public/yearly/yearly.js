@@ -82,7 +82,9 @@ const els = {
     seasonTableSection: document.getElementById("season-rain-table-section"),
     seasonTableBody: document.getElementById("season-rain-table-body"),
     seasonTableFoot: document.getElementById("season-rain-table-foot"),
-    seasonTableTitle: document.getElementById("table-title")
+    seasonTableTitle: document.getElementById("table-title"),
+    seasonRainTitle: document.getElementById("season-rain-title"),
+    temperTitle: document.getElementById("temper-title")
 };
 
 let useMetric = localStorage.getItem("units") === "metric";
@@ -91,6 +93,11 @@ let days = [];
 // spreadsheet (whose row for today is always still blank) — null until
 // loadAll()'s /api/current fetch resolves, or if it fails.
 let todayLiveRainIn = null;
+// 1991-2020 PRISM daily normals (see helpers.js) — null until
+// fetchClimatologyNormals() resolves (or if it fails), in which case the
+// "Climate Avg" row and "1991-2020 Average" chart lines below just render
+// as gaps/blanks until it does.
+let climatologyByDay = null;
 
 function pad2(n) {
     return String(n).padStart(2, "0");
@@ -158,14 +165,9 @@ function monthPrecipTotal(byDate, calYear, calMonth, todayStr, todayLiveRainIn) 
     return null;
 }
 
-// NOAA climatological normals for Jul-Jun (inches), currently from the
-// 1991-2020 period — these only get revised once a decade, so they're
-// hardcoded rather than fetched.
-const CLIMATE_AVG_RAIN_IN = [0, 0.02, 0.06, 0.62, 1.46, 3.02, 3.23, 3.35, 2.44, 1.09, 0.41, 0.13];
-
-// Shared by both the hardcoded climatological row and the computed "our
-// average" row: lays out one row of already-aggregated month values (plus
-// their sum) the same way a per-season row does.
+// Shared by both the climatological row and the computed "our average"
+// row: lays out one row of already-aggregated month values (plus their
+// sum) the same way a per-season row does.
 function appendAverageRow(tbody, label, monthValues) {
     const row = document.createElement("tr");
     appendCell(row, label);
@@ -188,7 +190,7 @@ function renderSeasonRainTable(byDate, today, todayLiveRainIn) {
     els.seasonTableBody.innerHTML = "";
     els.seasonTableFoot.innerHTML = "";
 
-    const climateRow = appendAverageRow(els.seasonTableBody, "Climate Avg", CLIMATE_AVG_RAIN_IN);
+    const climateRow = appendAverageRow(els.seasonTableBody, "Climate Avg", climateAvgMonthlyRain());
     climateRow.className = "table-average-row-top";
 
     // Column-wise sums/counts across all seasons so far, for the "our
@@ -251,6 +253,51 @@ function seasonAxisLabel(ms) {
     return seasonAxisFmt.format(new Date(ms));
 }
 
+// Sums the CSV's daily ppt normal across one calendar month, walking the
+// same leap-aware reference year the season axis itself uses (so this row
+// and the "1991-2020 Average" cumulative line below are always summing
+// exactly the same set of days for a given month, Feb 29 included). Null
+// per month until climatologyByDay has loaded.
+function climateAvgMonthlyRain() {
+    return SEASON_MONTHS.map((month) => {
+        if (!climatologyByDay) return null;
+        const refYear = month >= 7 ? SEASON_REF_YEAR_JUL_DEC : SEASON_REF_YEAR_JAN_JUN;
+        let sum = 0;
+        for (let day = 1; day <= daysInMonth(refYear, month); day++) {
+            sum += climatologyByDay.get(climatologyDayKey(month, day))?.ppt ?? 0;
+        }
+        return sum;
+    });
+}
+
+// Per-day-of-year average of the *actual* recorded value across every year
+// on record — the empirical counterpart to the CSV's climatological
+// normal (e.g. "Our Average" next to "1991-2020 Average"). Keyed the same
+// way the CSV is (climatologyDayKey), so both can be looked up and
+// accumulated identically. Only days that actually have a row count
+// toward their own average, so e.g. July/August 2018 (which predate the
+// spreadsheet) are excluded from just those two calendar days' averages
+// without needing a special case the way monthPrecipTotal above does.
+function ourAverageByDay(days, valueKey) {
+    const sums = new Map();
+    for (const d of days) {
+        const v = d[valueKey];
+        if (typeof v !== "number") continue;
+        const [, month, day] = d.date.split("-").map(Number);
+        const key = climatologyDayKey(month, day);
+        const entry = sums.get(key);
+        if (entry) {
+            entry.sum += v;
+            entry.count += 1;
+        } else {
+            sums.set(key, { sum: v, count: 1 });
+        }
+    }
+    const byDay = new Map();
+    for (const [key, { sum, count }] of sums) byDay.set(key, sum / count);
+    return byDay;
+}
+
 // One cumulative-precip series per season, sharing the synthetic day-of-
 // season x-axis above. A day with no row just carries the running total
 // forward (consistent with the table's "no rain" reading of the two known
@@ -258,7 +305,11 @@ function seasonAxisLabel(ms) {
 // (only possible for the current, still-in-progress season) stops the line
 // instead of projecting a flat tail out to June 30. Today itself is still
 // plotted — see precipForDate for where its value actually comes from.
-function aggregateSeasonRain(byDate, today, startYears, todayLiveRainIn) {
+// climAvg/ourAvg are fixed reference curves (the CSV's climatological
+// normal, and ourAverageByDay's empirical one) rather than a single
+// season's progress, so — unlike the per-season lines — they always run
+// the full axis with no "stop at today" cutoff.
+function aggregateSeasonRain(byDate, today, startYears, todayLiveRainIn, ourAvgPrecipByDay) {
     const todayStr = `${today.year}-${pad2(today.month)}-${pad2(today.day)}`;
     const dates = seasonDates();
     const points = dates.map(({ month, day }) => ({ t: seasonAxisMs(month, day) }));
@@ -279,13 +330,31 @@ function aggregateSeasonRain(byDate, today, startYears, todayLiveRainIn) {
             points[i][key] = cum;
         }
     }
+
+    let climCum = 0;
+    let ourCum = 0;
+    for (let i = 0; i < dates.length; i++) {
+        const { month, day } = dates[i];
+        const key = climatologyDayKey(month, day);
+        climCum += climatologyByDay?.get(key)?.ppt ?? 0;
+        points[i].climAvg = climatologyByDay ? climCum : null;
+        ourCum += ourAvgPrecipByDay?.get(key) ?? 0;
+        points[i].ourAvg = ourAvgPrecipByDay ? ourCum : null;
+    }
     return points;
 }
 
-function renderLegend(card, entries) {
+// `breakBeforeIndex` (optional) forces everything from that index on (the
+// two reference-average entries, on both charts that have them) onto its
+// own line, rather than leaving that to wherever the legend's flex-wrap
+// happens to land given the container's current width.
+function renderLegend(card, entries, breakBeforeIndex) {
     const legend = card.querySelector(".chart-legend");
     legend.innerHTML = "";
-    for (const { color, label } of entries) {
+    entries.forEach(({ color, label }, i) => {
+        if (i === breakBeforeIndex) {
+            legend.appendChild(Object.assign(document.createElement("span"), { className: "legend-break" }));
+        }
         const item = document.createElement("span");
         item.className = "legend-item";
         const swatch = document.createElement("span");
@@ -294,7 +363,7 @@ function renderLegend(card, entries) {
         item.appendChild(swatch);
         item.appendChild(document.createTextNode(label));
         legend.appendChild(item);
-    }
+    });
 }
 
 // These charts always cover the entire period of record, not some
@@ -308,11 +377,43 @@ function yearlyExportDate() {
     return `${year}-${pad2(month)}-${pad2(day)}`;
 }
 
+// The two fixed reference lines (the CSV's climatological normal, and
+// ourAverageByDay's empirical counterpart) shared by both the season-rain
+// and yearly-temp charts — each point just needs its own climAvg/ourAvg
+// fields and a unit-appropriate convert(), set up by aggregateSeasonRain/
+// aggregateYearlyTemp above. Distinct dash patterns on top of distinct
+// neutral colors (see --chart-climate-avg/--chart-our-avg) so the two read
+// apart from each other at a glance, not just in the legend.
+const REFERENCE_LINE_STROKE_WIDTH = 2.25;
+const CLIMATE_AVG_DASH = "7 4";
+const OUR_AVG_DASH = "2 3";
+
+function referenceSeries(convert) {
+    return [
+        {
+            color: "var(--chart-climate-avg)",
+            label: "1991-2020 Average",
+            strokeWidth: REFERENCE_LINE_STROKE_WIDTH,
+            dash: CLIMATE_AVG_DASH,
+            getValue: (p) => (typeof p.climAvg === "number" ? convert(p.climAvg) : null),
+        },
+        {
+            color: "var(--chart-our-avg)",
+            label: "Our Average",
+            strokeWidth: REFERENCE_LINE_STROKE_WIDTH,
+            dash: OUR_AVG_DASH,
+            getValue: (p) => (typeof p.ourAvg === "number" ? convert(p.ourAvg) : null),
+        },
+    ];
+}
+
 function renderSeasonRainChart(points, startYears) {
     const card = chartCard("season-rain");
     const rainUnit = useMetric ? "mm" : "in";
     const convert = (inches) => (useMetric ? inToMm(inches) : inches);
     const places = useMetric ? 1 : 2;
+
+    els.seasonRainTitle.innerHTML = useMetric ? "Cumulative Precipitation (mm)" : "Cumulative Precipitation (in)";
 
     const series = startYears.map((startYear, i) => {
         const key = `s${startYear}`;
@@ -327,7 +428,9 @@ function renderSeasonRainChart(points, startYears) {
             getValue: (p) => (typeof p[key] === "number" ? convert(p[key]) : null),
         };
     });
-    renderLegend(card, series);
+    const seasonSeriesCount = series.length;
+    series.push(...referenceSeries(convert));
+    renderLegend(card, series, seasonSeriesCount);
 
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
@@ -372,8 +475,11 @@ function yearlyAxisLabel(ms) {
 // there's no "carry forward" here — a missing day is a genuine gap in the
 // line, not an implied unchanged value — and a day past today again just
 // stops the current year's line rather than it being absent in the first
-// place (there are no future rows to be absent).
-function aggregateYearlyTemp(byDate, today, years) {
+// place (there are no future rows to be absent). climAvg/ourAvg are, again,
+// fixed reference curves rather than a single year's progress, so — unlike
+// the per-year lines — each day plots its own value directly (no
+// accumulation, and no "stop at today" cutoff).
+function aggregateYearlyTemp(byDate, today, years, ourAvgMeanByDay) {
     const todayStr = `${today.year}-${pad2(today.month)}-${pad2(today.day)}`;
     const dates = yearlyDates();
     const points = dates.map(({ month, day }) => ({ t: yearlyAxisMs(month, day) }));
@@ -391,6 +497,15 @@ function aggregateYearlyTemp(byDate, today, years) {
             points[i][key] = row && typeof row.meanF === "number" ? row.meanF : null;
         }
     }
+
+    for (let i = 0; i < dates.length; i++) {
+        const { month, day } = dates[i];
+        const key = climatologyDayKey(month, day);
+        const normal = climatologyByDay?.get(key);
+        points[i].climAvg = normal ? normal.tmean : null;
+        const ourAvg = ourAvgMeanByDay?.get(key);
+        points[i].ourAvg = typeof ourAvg === "number" ? ourAvg : null;
+    }
     return points;
 }
 
@@ -398,6 +513,8 @@ function renderYearlyTempChart(points, years) {
     const card = chartCard("yearly-temp");
     const tempUnit = useMetric ? "°C" : "°F";
     const convert = (f) => (useMetric ? fToC(f) : f);
+
+    els.temperTitle.innerHTML = useMetric ? "Mean Temperature (°C)" : "Mean Temperature (°F)";
 
     const series = years.map((year, i) => {
         const key = `y${year}`;
@@ -411,7 +528,9 @@ function renderYearlyTempChart(points, years) {
             getValue: (p) => (typeof p[key] === "number" ? convert(p[key]) : null),
         };
     });
-    renderLegend(card, series);
+    const yearSeriesCount = series.length;
+    series.push(...referenceSeries(convert));
+    renderLegend(card, series, yearSeriesCount);
 
     renderTimeChart({
         wrapEl: card.querySelector(".chart-wrap"),
@@ -453,9 +572,12 @@ function render() {
     const years = [];
     for (let y = EARLIEST_SEASON_YEAR; y <= today.year; y++) years.push(y);
 
+    const ourAvgPrecipByDay = ourAverageByDay(days, "precipIn");
+    const ourAvgMeanByDay = ourAverageByDay(days, "meanF");
+
     renderSeasonRainTable(byDate, today, todayLiveRainIn);
-    renderSeasonRainChart(aggregateSeasonRain(byDate, today, startYears, todayLiveRainIn), startYears);
-    renderYearlyTempChart(aggregateYearlyTemp(byDate, today, years), years);
+    renderSeasonRainChart(aggregateSeasonRain(byDate, today, startYears, todayLiveRainIn, ourAvgPrecipByDay), startYears);
+    renderYearlyTempChart(aggregateYearlyTemp(byDate, today, years, ourAvgMeanByDay), years);
 }
 
 async function fetchJson(url) {
@@ -508,6 +630,16 @@ addExportButtons(els.seasonTableSection, {
 });
 
 loadAll();
+
+// Best-effort and independent of loadAll(): the "Climate Avg" row and
+// "1991-2020 Average" chart lines just render as gaps/blanks until this
+// resolves, rather than blocking the rest of the page on it.
+fetchClimatologyNormals()
+    .then((byDay) => {
+        climatologyByDay = byDay;
+        render();
+    })
+    .catch((err) => console.error(err));
 
 // This page has no other reason to fetch live station data, so the banner
 // swap (shared with the other pages via banner.js) runs on its own

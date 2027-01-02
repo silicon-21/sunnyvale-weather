@@ -24,6 +24,12 @@
     --chart-brown: #966129;
     --chart-current-year: #b8860b;
     --chart-grid: var(--border-hairline);
+    /* Reference-line colors for climatological/empirical averages plotted
+       alongside a rainbow of per-season/year lines (see SERIES_COLORS in
+       yearly.js) — deliberately desaturated so they read as "the neutral
+       baseline" rather than competing as one more line in that rotation. */
+    --chart-climate-avg: #7a7873;
+    --chart-our-avg: #a68966;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -52,6 +58,8 @@
         --chart-slate: #8d9cb3;
         --chart-brown: #c08a4e;
         --chart-current-year: #ffd60a;
+        --chart-climate-avg: #9b9990;
+        --chart-our-avg: #c2a681;
     }
 }
 
@@ -80,6 +88,8 @@
     --chart-slate: #8d9cb3;
     --chart-brown: #c08a4e;
     --chart-current-year: #ffbb00;
+    --chart-climate-avg: #9b9990;
+    --chart-our-avg: #c2a681;
 }
 
 * {
@@ -741,7 +751,8 @@ body {
 .chart-legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 14px;
+    column-gap: 14px;
+    row-gap: 4px;
     margin-top: 10px;
 }
 
@@ -759,6 +770,16 @@ body {
     border-radius: 50%;
     background: var(--swatch);
     flex-shrink: 0;
+}
+
+/* A zero-height, full-width flex item forces everything after it onto a new
+   line regardless of how much room the current line has left — used to
+   always separate reference-average entries from the actual per-season/year
+   ones, rather than leaving that to however wide the legend happens to wrap
+   on its own. */
+.legend-break {
+    flex-basis: 100%;
+    height: 0;
 }
 
 .chart-wrap {

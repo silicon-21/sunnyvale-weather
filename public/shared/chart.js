@@ -295,9 +295,14 @@ function barWidth(pts, posX, plotWidth) {
 }
 
 // Generic time-series renderer shared by every chart on both pages. `series`
-// entries are { color, label, getValue(point), area?, mode?, format?, opacity? }.
+// entries are { color, label, getValue(point), area?, mode?, format?, opacity?, dash? }.
 // `opacity` (line mode only) fades a series — e.g. a climatological average
-// plotted in the same hue as its recorded counterpart, but lighter.
+// plotted in the same hue as its recorded counterpart, but lighter. `dash`
+// (line mode only, a valid SVG stroke-dasharray value e.g. "6 3") marks a
+// series as a reference line rather than recorded data — e.g. a
+// climatological normal plotted alongside several solid per-year/season
+// lines — without needing a color that competes with the rest of the
+// palette.
 // Per-series `mode: "scatter"` (overriding the chart-level default) draws
 // dots instead of a connected line — used for wind direction, which wraps at
 // 0/360, and for event-like readings (a gust, say) rather than a continuous
@@ -497,6 +502,7 @@ function renderTimeChart({
         path.style.stroke = s.color;
         if (typeof s.opacity === "number") path.style.opacity = s.opacity;
         if (typeof s.strokeWidth === "number") path.style.strokeWidth = s.strokeWidth;
+        if (s.dash) path.style.strokeDasharray = s.dash;
         svg.appendChild(path);
     }
 
